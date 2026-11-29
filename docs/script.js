@@ -638,6 +638,11 @@ const Detail = {
                 ? match[1].replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').split(/\s+(?:Sobre las pel[ií]culas|Fichas con pocos votos|Te pueden interesar|Similitud|Image\s+\d+|Disponible en:)\b/i)[0].replace(/\s+/g, ' ').trim()
                 : '';
         };
+        const extractLooseSynopsis = text => String(text || '')
+            .replace(/^\s*(?:Sinopsis|Synopsis)\s*:?\s*/i, '')
+            .split(/\s+(?:Sobre las pel[ií]culas|Fichas con pocos votos|Te pueden interesar|Similitud|Image\s+\d+|Disponible en:)\b/i)[0]
+            .replace(/^\s*(?:G[eé]nero|G[eé]neros|A[nñ]o|Duraci[oó]n)\s*:?\s*[^.]*[.:-]?\s*/i, '')
+            .replace(/\s+/g, ' ').trim();
         const extractGenres = text => {
             const match = String(text || '').match(/\bG[eé]nero\s*:?\s*([\s\S]*?)(?=\s*(?:\||\n\s*(?:Sinopsis|Direcci[oó]n|Guion|Reparto|Duraci[oó]n|Pa[ií]s|A[nñ]o|Cr[eé]ditos)\b|$))/i);
             if (!match) return '';
@@ -692,7 +697,8 @@ const Detail = {
             if (payload.status !== 'success') throw new Error(payload.message || 'Microlink no pudo leer la ficha');
             const data = payload.data || {};
             const pageText = [data.page, data.text, data.description].filter(Boolean).join('\n');
-            const description = [data.page, data.text, data.description].map(extractSynopsis).find(Boolean) || '';
+            const description = [data.page, data.text, data.description].map(extractSynopsis).find(Boolean)
+                || extractLooseSynopsis(data.description);
             if (!description) throw new Error('Microlink no devolvio una sinopsis');
             return {
                 description,

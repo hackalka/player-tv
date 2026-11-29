@@ -93,6 +93,12 @@ function cleanSynopsis(value) {
     return plainText(value).split(/\s+(?:Sobre las pel[ií]culas|Fichas con pocos votos|Te pueden interesar|Similitud|Image\s+\d+|Disponible en:)\b/i)[0].trim();
 }
 
+function looseSynopsis(value) {
+    return cleanSynopsis(String(value || '')
+        .replace(/^\s*(?:Sinopsis|Synopsis)\s*:?\s*/i, '')
+        .replace(/^\s*(?:G[eé]nero|G[eé]neros|A[nñ]o|Duraci[oó]n)\s*:?\s*[^.]*[.:-]?\s*/i, ''));
+}
+
 function parseFilmAffinityGenres(source) {
     const match = String(source || '').match(/\bG[eé]nero\s*:?\s*([\s\S]*?)(?=\s*(?:\||\n\s*(?:Sinopsis|Direcci[oó]n|Guion|Reparto|Duraci[oó]n|Pa[ií]s|A[nñ]o|Cr[eé]ditos)\b|$))/i);
     if (!match) return '';
@@ -131,7 +137,7 @@ function parseMicrolinkMetadata(data) {
     const pageText = String(data && (data.page || data.text) || '');
     const sourceText = [pageText, data && data.description].filter(Boolean).join('\n');
     const bodyMatch = sourceText.match(/\bSinopsis\s*:?\s*([\s\S]*?)(?:\s*\(FILMAFFINITY\)|\s+(?:Sobre las pel[ií]culas|Cr[ií]ticas|Reparto|Duraci[oó]n)\b|$)/i);
-    let description = cleanSynopsis(bodyMatch && bodyMatch[1]);
+    let description = cleanSynopsis(bodyMatch && bodyMatch[1]) || looseSynopsis(data && data.description);
     const year = ((plainText(data && data.title).match(/\b(?:19|20)\d{2}\b/) || [])[0] || '');
     return { source: 'FilmAffinity', description, year, genres: parseFilmAffinityGenres(sourceText), trailerKey: parseFilmAffinityTrailer(sourceText) };
 }
