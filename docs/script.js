@@ -638,15 +638,25 @@ const Detail = {
         });
     },
 
-    _loadFilmAffinityMetadata(item) {
+    _loadFilmAffinityMetadata(item, opts = {}) {
+        if (!item || !item.title) return Promise.resolve(null);
         const candidates = (Array.isArray(item.metadataLinks) ? item.metadataLinks : []).concat(Array.isArray(item.links) ? item.links : []);
         if (item.externalUrl) candidates.push({ url: item.externalUrl });
         const link = candidates.map(candidate => {
             const url = canonicalFilmAffinityUrl(candidate.url || candidate.externalUrl);
             return url ? { url, metadataSource: { kind: 'filmaffinity' } } : null;
         }).find(candidate => candidate && candidate.metadataSource.kind === 'filmaffinity');
-        if (item._metadataRequest) return;
-        el.modalDescription.innerText = 'Cargando sinopsis…';
+        if (item._metadataRequest) {
+            if (!opts.silent && this.current === item) el.modalDescription.innerText = 'Cargando sinopsis…';
+            return item._metadataRequest;
+        }
+        const cached = readItemMetadataCache(item);
+        if (cached) {
+            applyItemMetadata(item, cached.metadata);
+            if (!cached.metadata) return Promise.resolve(null);
+            if (this.current === item) this._updateFilmAffinityView(item);
+        }
+        if (!opts.silent) el.modalDescription.innerText = 'Cargando sinopsis…';
 
         const extractSynopsis = text => {
             const match = String(text || '').match(/\b(?:Sinopsis|Synopsis)\s*:?\s*([\s\S]*?)(?=\s*\(FILMAFFINITY\)|\n\s*(?:G[eÃ©]nero|Grupos|Direcci[oÃ³]n|Guion|Reparto|Duraci[oÃ³]n|Pa[iÃ­]s|Cr[eÃ©]ditos|Tr[aÃ¡]iler|Premios)\b|$)/i);
@@ -726,10 +736,17 @@ const Detail = {
         const readFromServer = async () => {
             const params = new URLSearchParams({ title: item.title || '' });
             if (link) params.set('url', link.url);
+            const requestedType = item.isSeries || item.categoryType === 'series' ? 'tv'
+                : item.categoryType === 'movie' ? 'movie' : '';
+            if (requestedType) params.set('type', requestedType);
             const response = await fetch('/api/metadata/filmaffinity?' + params.toString(), {
                 headers: { Accept: 'application/json' }
             });
-            if (!response.ok) throw new Error('Servidor de FilmAffinity HTTP ' + response.status);
+            if (!response.ok) {
+                const error = new Error('Servidor de metadatos HTTP ' + response.status);
+                error.status = response.status;
+                throw error;
+            }
             return response.json();
         };
 
@@ -742,18 +759,8 @@ const Detail = {
             if (!link) throw error;
             return readFromBrowserFallback();
         }).then(metadata => {
-            if (metadata.description) item.description = String(metadata.description);
-            if (metadata.year) item.year = String(metadata.year);
-            if (metadata.poster && !item.cover) {
-                item.cover = String(metadata.poster);
-                if (!item.thumbUrl) item.thumbUrl = item.cover;
-            }
-            if (metadata.genres) {
-                item.meta = Object.assign({}, item.meta, {
-                    genres: metadata.genres
-                });
-                Netflix.populateFilters();
-            }
+            applyItemMetadata(item, metadata);
+            saveItemMetadataCache(item, metadata);
             if (metadata.trailerKey) {
                 item.trailerKey = metadata.trailerKey;
                 if (this.current === item) {
@@ -766,19 +773,29 @@ const Detail = {
             }
             if (this.current === item && !el.playerModal.hidden) this._updateFilmAffinityView(item);
             if (this.current === item) this.renderSimilar(item);
+            if (opts.silent) {
+                App._buildSearchIndex();
+                App.populateFilters();
+                Netflix.render();
+            }
+            return metadata;
         }).catch(error => {
-            console.warn('[metadata] FilmAffinity no se pudo cargar:', error.message);
+            console.warn('[metadata] No se pudieron cargar los metadatos:', error.message);
+            if (opts.silent) saveItemMetadataCache(item, null, error.status === 404 ? 12 * 60 * 60 * 1000 : 10 * 60 * 1000);
             if (this.current === item && !el.playerModal.hidden) {
                 el.modalDescription.innerText = 'Sin descripción disponible.';
             }
+            return null;
         }).finally(() => {
             if (item._metadataRequest === request) delete item._metadataRequest;
         });
         item._metadataRequest = request;
+        return request;
     },
 
     _updateFilmAffinityView(item) {
         el.modalYear.innerText = item.year || '';
+        if (el.modalRating) el.modalRating.innerText = item.meta && item.meta.rating ? ('★ ' + item.meta.rating) : '';
         if (!el.modalDescription.hidden) {
             el.modalDescription.innerText = item.description || 'Sin descripción disponible.';
         }
@@ -1768,6 +1785,58 @@ function mergeCatalogs(previous, latest) {
     return Object.assign({}, previous, latest, { categories: merged, partial: !!(previous.partial && latest.partial) });
 }
 
+const ITEM_METADATA_CACHE_KEY = 'tvp_item_metadata:v1';
+const metadataEnrichmentInFlight = new Set();
+function itemMetadataCacheId(item) {
+    return [item.catalogGroup || state.activeGroup || '', item.topicId || '', item.id || '', item.title || ''].join(':');
+}
+function readItemMetadataCache(item) {
+    try {
+        const cache = JSON.parse(localStorage.getItem(ITEM_METADATA_CACHE_KEY) || '{}');
+        const entry = cache[itemMetadataCacheId(item)];
+        const ttl = entry && entry.metadata ? 90 * 24 * 60 * 60 * 1000 : (entry && entry.retryAfter || 10 * 60 * 1000);
+        if (!entry || Date.now() - entry.savedAt > ttl) return null;
+        return entry;
+    } catch { return null; }
+}
+function saveItemMetadataCache(item, metadata, retryAfter) {
+    try {
+        const cache = JSON.parse(localStorage.getItem(ITEM_METADATA_CACHE_KEY) || '{}');
+        cache[itemMetadataCacheId(item)] = { title: item.title, savedAt: Date.now(), metadata: metadata || null, retryAfter: retryAfter || 0 };
+        const entries = Object.entries(cache).sort((a, b) => (b[1].savedAt || 0) - (a[1].savedAt || 0)).slice(0, 300);
+        localStorage.setItem(ITEM_METADATA_CACHE_KEY, JSON.stringify(Object.fromEntries(entries)));
+    } catch { }
+}
+function applyItemMetadata(item, metadata) {
+    if (!item || !metadata) return;
+    if (metadata.description) item.description = String(metadata.description);
+    if (metadata.year) item.year = String(metadata.year);
+    if (metadata.poster && !item.cover) item.cover = String(metadata.poster);
+    if (metadata.backdrop && !item.backdrop) item.backdrop = String(metadata.backdrop);
+    if (item.cover && !item.thumbUrl) item.thumbUrl = item.cover;
+    if (metadata.rating) item.meta = Object.assign({}, item.meta, { rating: String(metadata.rating) });
+    if (metadata.genres) item.meta = Object.assign({}, item.meta, { genres: String(metadata.genres) });
+    if (metadata.tmdbId) item.tmdbId = metadata.tmdbId;
+    if (metadata.type) item.tmdbType = metadata.type;
+}
+
+function enrichRecentVideoItems() {
+    const candidates = state.allItems.filter(item => item.isVideo && item.title && !item.cover && !item.tmdbId)
+        .filter(item => !readItemMetadataCache(item)).sort((a, b) => Number(b.date || 0) - Number(a.date || 0)).slice(0, 8);
+    if (!candidates.length) return;
+    setTimeout(async () => {
+        for (const item of candidates) {
+            const cacheId = itemMetadataCacheId(item);
+            if (metadataEnrichmentInFlight.has(cacheId)) continue;
+            metadataEnrichmentInFlight.add(cacheId);
+            try { await Detail._loadFilmAffinityMetadata(item, { silent: true }); }
+            catch { }
+            finally { metadataEnrichmentInFlight.delete(cacheId); }
+            await new Promise(resolve => setTimeout(resolve, 250));
+        }
+    }, 1200);
+}
+
 function applyCatalog(catalog, groupId) {
     normalizeFilmAffinityCatalog(catalog);
     state.catalog = catalog || { categories: [] };
@@ -1775,6 +1844,10 @@ function applyCatalog(catalog, groupId) {
     state.itemsById = {};
     (state.catalog.categories || []).forEach(category => (category.items || []).forEach(item => {
         item.category = category.name;
+        item.categoryType = category.type || '';
+        item.catalogGroup = groupId || state.activeGroup || '';
+        const cached = readItemMetadataCache(item);
+        if (cached) applyItemMetadata(item, cached.metadata);
         state.allItems.push(item);
         state.itemsById[item.id] = item;
     }));
@@ -1785,6 +1858,7 @@ function applyCatalog(catalog, groupId) {
     } catch {}
     App.populateFilters();
     Netflix.render();
+    enrichRecentVideoItems();
 }
 
 async function loadGroupCatalog(groupId, useCache) {

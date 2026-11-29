@@ -135,6 +135,40 @@ test('falls back to FilmAffinity page metadata when all reader services fail', a
     }
 });
 
+test('enriches a title-only video with TMDB metadata using the server-side bearer token', async () => {
+    const { onRequest } = await loadFunction();
+    const originalFetch = global.fetch;
+    const requests = [];
+    global.fetch = async (url, options) => {
+        const requestedUrl = new URL(String(url));
+        requests.push({ url: requestedUrl, headers: options.headers });
+        if (requestedUrl.pathname === '/3/search/movie' && requestedUrl.searchParams.get('language') === 'es-ES') {
+            return Response.json({ results: [{ id: 812, title: 'Chiara Ferragni: De frente', poster_path: '/chiara.jpg', backdrop_path: '/chiara-bg.jpg', overview: 'Resumen corto.', vote_average: 6.2, release_date: '2025-01-01' }] });
+        }
+        if (requestedUrl.pathname === '/3/movie/812') {
+            return Response.json({ id: 812, title: 'Chiara Ferragni: De frente', overview: 'Sinopsis completa de TMDB.', poster_path: '/chiara.jpg', backdrop_path: '/chiara-bg.jpg', vote_average: 6.2, release_date: '2025-01-01', genres: [{ name: 'Documental' }] });
+        }
+        return Response.json({ results: [] });
+    };
+    try {
+        const request = new Request('https://player-tv.pages.dev/api/metadata/filmaffinity?title=' + encodeURIComponent('Chiara Ferragni: De frente') + '&type=movie');
+        const response = await onRequest({ request, env: { TMDB_TOKEN: 'test-read-token' } });
+        const metadata = await response.json();
+        assert.equal(response.status, 200);
+        assert.equal(metadata.source, 'TMDB');
+        assert.equal(metadata.description, 'Sinopsis completa de TMDB.');
+        assert.equal(metadata.poster, 'https://image.tmdb.org/t/p/w500/chiara.jpg');
+        assert.equal(metadata.backdrop, 'https://image.tmdb.org/t/p/w1280/chiara-bg.jpg');
+        assert.equal(metadata.year, '2025');
+        assert.equal(metadata.rating, '6.2');
+        assert.equal(metadata.genres, 'Documental');
+        assert.ok(requests.every(call => call.headers.Authorization === 'Bearer test-read-token'));
+        assert.equal(requests.length, 3);
+    } finally {
+        global.fetch = originalFetch;
+    }
+});
+
 test('rejects reader responses without a synopsis instead of caching empty metadata', async () => {
     const { onRequest } = await loadFunction();
     const originalFetch = global.fetch;

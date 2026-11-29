@@ -61,6 +61,22 @@ test('uses Telegram webpage preview photos as catalog thumbnails', async () => {
     assert.equal(downloadedMedia, previewPhoto);
 });
 
+test('uses the uploaded video filename as its title when the post has no caption', () => {
+    const service = new window.TelegramService({}, { groupId: '-1001' });
+    const item = service.buildItem({
+        id: 777,
+        message: '',
+        media: { document: {
+            id: 'chiara-video', mimeType: 'application/octet-stream', size: 1024,
+            attributes: [{ className: 'DocumentAttributeFilename', fileName: 'Chiara Ferragni - De frente.mp4' }],
+            thumbs: []
+        } }
+    }, { id: 2, name: 'PelÃ­culas', type: 'movie' });
+
+    assert.equal(item.title, 'Chiara Ferragni - De frente');
+    assert.equal(item.isVideo, true);
+});
+
 test('deduplicates equivalent Telegram links and hides linked video cards', async () => {
     const service = new window.TelegramService({}, {
         groupId: '-1003924237464', messagesPerTopic: 20

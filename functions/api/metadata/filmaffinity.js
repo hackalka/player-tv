@@ -33,6 +33,96 @@ function validFilmPage(rawUrl) {
     return new URL(url.pathname, 'https://www.filmaffinity.com');
 }
 
+function tmdbCredentials(env) {
+    const token = String(env && (env.TMDB_TOKEN || env.TMDB_READ_ACCESS_TOKEN) || '').trim();
+    const key = String(env && (env.TMDB_KEY || env.TMDB_API_KEY) || '').trim();
+    return token || key ? { token, key } : null;
+}
+
+function normalizeTmdbTitle(value) {
+    return String(value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+        .replace(/\b(?:19|20)\d{2}\b/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+function tmdbTitleScore(query, candidate) {
+    const q = normalizeTmdbTitle(query);
+    const c = normalizeTmdbTitle(candidate);
+    if (!q || !c) return 0;
+    if (q === c) return 1;
+    if (c.startsWith(q) || q.startsWith(c)) return 0.9;
+    const stopWords = new Set(['a', 'an', 'and', 'de', 'del', 'el', 'la', 'las', 'los', 'of', 'the', 'un', 'una', 'y']);
+    const qWords = new Set(q.split(' ').filter(word => word.length > 1 && !stopWords.has(word)));
+    const cWords = new Set(c.split(' ').filter(word => word.length > 1 && !stopWords.has(word)));
+    const overlap = [...qWords].filter(word => cWords.has(word)).length;
+    return qWords.size && cWords.size ? overlap / Math.max(qWords.size, cWords.size) : 0;
+}
+
+async function findTmdbMetadata(title, env, requestedType) {
+    const credentials = tmdbCredentials(env);
+    const query = String(title || '').trim()
+        .replace(/\[[^\]]*(?:\d{3,4}p|4k|bluray|webrip|latino|castellano)[^\]]*\]/ig, ' ')
+        .replace(/\b(?:19|20)\d{2}\b/g, ' ')
+        .replace(/\b(?:2160p|1080p|720p|480p|4k|uhd|hdr10?|bluray|brrip|webrip|dvdrip|hdtv|x26[45]|h26[45]|hevc|aac|ac3|dts|latino|castellano|spanish|english|subs?)\b/ig, ' ')
+        .replace(/\s{2,}/g, ' ').trim().slice(0, 160);
+    if (!credentials || !query) return null;
+    const types = requestedType === 'movie' || requestedType === 'tv' ? [requestedType] : ['movie', 'tv'];
+    const fetchTmdb = async (path, params) => {
+        const url = new URL(`https://api.themoviedb.org/3${path}`);
+        Object.entries(params || {}).forEach(([key, value]) => url.searchParams.set(key, value));
+        const headers = { accept: 'application/json' };
+        if (credentials.token) headers.Authorization = `Bearer ${credentials.token}`;
+        else url.searchParams.set('api_key', credentials.key);
+        const response = await fetch(url.href, { headers, signal: AbortSignal.timeout(7000) });
+        if (!response.ok) throw new Error(`TMDB HTTP ${response.status}`);
+        return response.json();
+    };
+    const searches = await Promise.all(types.flatMap(type => ['es-ES', 'en-US'].map(async language => {
+        try {
+            const data = await fetchTmdb(`/search/${type}`, {
+                language, include_adult: 'false', query
+            });
+            return (data.results || []).map(result => ({ result, type }));
+        } catch (error) {
+            console.warn('[metadata] Falló la búsqueda TMDB:', error.message);
+            return [];
+        }
+    })));
+    const candidates = searches.flat().map(({ result, type }) => {
+        const titleFields = [result.title, result.name, result.original_title, result.original_name];
+        const score = Math.max(...titleFields.map(value => tmdbTitleScore(query, value)), 0);
+        return { result, type, score };
+    }).filter(candidate => candidate.score >= 0.5)
+        .sort((a, b) => b.score - a.score || (b.result.popularity || 0) - (a.result.popularity || 0));
+    const hit = candidates[0];
+    if (!hit) return null;
+    let details = {};
+    try { details = await fetchTmdb(`/${hit.type}/${hit.result.id}`, { language: 'es-ES' }); }
+    catch (error) { console.warn('[metadata] Falló el detalle TMDB en español:', error.message); }
+    if (!details.overview) {
+        try {
+            const english = await fetchTmdb(`/${hit.type}/${hit.result.id}`, { language: 'en-US' });
+            details = Object.assign({}, english, details);
+            if (!details.overview) details.overview = english.overview || '';
+        } catch { }
+    }
+    const releaseDate = details.release_date || details.first_air_date || hit.result.release_date || hit.result.first_air_date || '';
+    const posterPath = details.poster_path || hit.result.poster_path || '';
+    const backdropPath = details.backdrop_path || hit.result.backdrop_path || '';
+    const overview = details.overview || hit.result.overview || '';
+    if (!overview && !posterPath) return null;
+    return {
+        source: 'TMDB', title: details.title || details.name || hit.result.title || hit.result.name || query,
+        description: overview,
+        year: ((String(releaseDate).match(/^(\d{4})/) || [])[1] || ''),
+        rating: (details.vote_average || hit.result.vote_average) ? String(Math.round((details.vote_average || hit.result.vote_average) * 10) / 10) : '',
+        genres: (details.genres || []).map(genre => genre.name).filter(Boolean).join(', '),
+        poster: posterPath ? `https://image.tmdb.org/t/p/w500${posterPath}` : '',
+        backdrop: backdropPath ? `https://image.tmdb.org/t/p/w1280${backdropPath}` : '',
+        tmdbId: details.id || hit.result.id, type: hit.type,
+        runtime: details.runtime || (details.episode_run_time && details.episode_run_time[0]) || 0
+    };
+}
+
 async function findFilmAffinityPage(title) {
     const query = String(title || '').trim().replace(/\[[^\]]*(?:\d{3,4}p|4k|bluray|webrip|latino|castellano)[^\]]*\]/ig, ' ')
         .replace(/\b(?:2160p|1080p|720p|480p|4k|uhd|bluray|brrip|webrip|dvdrip|hdtv|x26[45]|h26[45]|hevc|latino|castellano|spanish|english|subs?)\b/ig, ' ')
@@ -295,18 +385,26 @@ async function readWithFilmAffinityHtml(targetUrl) {
     };
 }
 
-export async function onRequest({ request }) {
+export async function onRequest({ request, env }) {
     if (request.method !== 'GET') {
         return json({ error: 'Método no permitido' }, 405, 'no-store');
     }
     const params = new URL(request.url).searchParams;
     const rawUrl = params.get('url');
+    const title = String(params.get('title') || '').trim();
+    const mediaType = params.get('type');
     let upstreamUrl = validFilmPage(rawUrl);
     if (rawUrl && !upstreamUrl) {
         return json({ error: 'Se requiere una URL válida de una ficha de FilmAffinity' }, 400, 'no-store');
     }
-    if (!upstreamUrl && params.has('title')) {
-        try { upstreamUrl = await findFilmAffinityPage(params.get('title')); }
+    if (!upstreamUrl && title) {
+        try {
+            const metadata = await findTmdbMetadata(title, env, mediaType);
+            if (metadata) return json(metadata, 200, 'public, max-age=86400, s-maxage=86400');
+        } catch (error) {
+            console.warn('[metadata] No se pudo buscar el título en TMDB:', error.message);
+        }
+        try { upstreamUrl = await findFilmAffinityPage(title); }
         catch (error) { console.warn('[metadata] No se pudo buscar el título en FilmAffinity:', error.message); }
     }
     if (!upstreamUrl) {
@@ -356,6 +454,14 @@ export async function onRequest({ request }) {
         return json(metadata, 200, 'public, max-age=86400, s-maxage=86400');
     } catch (error) {
         console.warn('[metadata] No se pudo leer la ficha de FilmAffinity:', error.message);
-        return json({ error: 'No se pudo obtener la sinopsis de FilmAffinity' }, 502, 'no-store');
     }
+    if (title) {
+        try {
+            const metadata = await findTmdbMetadata(title, env, mediaType);
+            if (metadata) return json(metadata, 200, 'public, max-age=86400, s-maxage=86400');
+        } catch (error) {
+            console.warn('[metadata] Tampoco se pudo obtener información de TMDB:', error.message);
+        }
+    }
+    return json({ error: 'No se pudo obtener la sinopsis de la película' }, 502, 'no-store');
 }

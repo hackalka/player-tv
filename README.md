@@ -59,7 +59,9 @@ etiqueta: un tema "Películas playertv:auto" se ve como "Películas".
 - Enlaces de FilmAffinity son solo de ficha, no se abren como fuentes de vídeo. Al abrir la ficha,
   una Cloudflare Pages Function consulta su sinopsis y carátula mediante Jina Reader; la URL pública
   de la ficha se envía a ese servicio externo y los resultados se almacenan en caché durante 24 horas.
-  No se utiliza TMDB.
+  Cuando Cloudflare Pages tiene `TMDB_TOKEN` (Bearer v4) o `TMDB_KEY` (v3) como secreto, también se
+  buscan carátula y sinopsis en TMDB. Los vídeos nuevos se enriquecen en segundo plano; si el post
+  trae una ficha de FilmAffinity, se consulta primero esa página. Los resultados se cachean 24 horas.
 - **Varios enlaces en un post** (deportes/multicanal): "Enlace DAZN 1/2/3", AceStream, `.mp4`, etc.
 - **Serie en un solo post**: título + metadatos + sinopsis + episodios como enlaces `t.me`
   (se reproducen aunque estén en otro canal público al que el usuario tenga acceso).
@@ -75,6 +77,8 @@ etiqueta: un tema "Películas playertv:auto" se ve como "Películas".
 - El selector de grupos solo muestra grupos y canales con temas que incluyen una etiqueta configurada.
 - La consulta de FilmAffinity requiere desplegar el directorio raíz `functions/` como Cloudflare Pages
   Functions y `docs/` como salida estática.
+- Configura `TMDB_TOKEN` o `TMDB_KEY` como variable secreta para los entornos de producción y vista previa
+  de Cloudflare Pages; las credenciales nunca se incluyen en el JavaScript del cliente.
 - Navegación con **mando de TV Box** (flechas / OK / atrás).
 - Caché de miniaturas, streaming con reintentos y cabeceras de seguridad básicas.
 

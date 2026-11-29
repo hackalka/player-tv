@@ -247,8 +247,13 @@
             const isUrl = l => /^(acestream:\/\/|https?:\/\/|magnet:|tvgram:\/\/)/i.test(l);
             const isLocalVideoRef = l => /^url\s*=\s*\d+$/i.test(l);
 
+            const doc = message.media && message.media.document;
+            const fileNameAttribute = doc && (doc.attributes || []).find(a => a.className === 'DocumentAttributeFilename');
+            const filename = fileNameAttribute && fileNameAttribute.fileName || '';
+            const fileTitle = filename.replace(/\.[a-z0-9]{2,5}$/i, '').replace(/[._]+/g, ' ').trim();
+
             const firstIdx = allLines.findIndex(l => l);
-            let title = clean(allLines[firstIdx] || '') || topic.name;
+            let title = clean(allLines[firstIdx] || '') || clean(fileTitle) || topic.name;
             title = title.replace(/\s*\b(19|20)\d{2}\b\s*$/, '').trim() || title;
 
             const links = [];
@@ -322,16 +327,12 @@
             }
 
             const year = (text.match(/\b(19|20)\d{2}\b/) || [])[0] || '';
-            const doc = message.media && message.media.document;
-            const isVideo = !!(doc && /video|mp4|matroska|x-msvideo|quicktime/.test(doc.mimeType || ''));
+            const hasVideoAttribute = !!(doc && (doc.attributes || []).some(a => a.className === 'DocumentAttributeVideo'));
+            const hasVideoFilename = /\.(mp4|m4v|mkv|avi|mov|webm|ogv|ts|m2ts)$/i.test(filename);
+            const isVideo = !!(doc && (/video|mp4|matroska|x-msvideo|quicktime/i.test(doc.mimeType || '') || hasVideoAttribute || hasVideoFilename));
             const webpagePhoto = message.media && message.media.webpage && message.media.webpage.photo;
             const hasThumb = !!(message.media && (message.media.photo || webpagePhoto || (doc && doc.thumbs && doc.thumbs.length)));
 
-            let filename = '';
-            if (doc) {
-                const fn = (doc.attributes || []).find(a => a.className === 'DocumentAttributeFilename');
-                if (fn) filename = fn.fileName || '';
-            }
             const ext = (filename.match(/\.([a-z0-9]{2,4})$/i) || [])[1]
                 || ((doc && (doc.mimeType || '').split('/')[1]) || '').toLowerCase();
             const BROWSER_OK = ['mp4', 'm4v', 'webm', 'ogg', 'ogv', 'mov', 'quicktime'];
