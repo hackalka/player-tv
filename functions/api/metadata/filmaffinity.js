@@ -42,6 +42,17 @@ function mergeMetadata(primary, fallback) {
     return merged;
 }
 
+function titleOnlyMetadata(title, mediaType, existingDescription) {
+    const cleanTitle = String(title || '').trim();
+    const year = ((cleanTitle.match(/\b(?:19|20)\d{2}\b/) || [])[0] || '');
+    return {
+        source: 'Catálogo', title: cleanTitle,
+        description: String(existingDescription || '').trim().slice(0, 3000)
+            || (year ? `Año de estreno: ${year}.` : `Título: ${cleanTitle}.`),
+        year, genres: '', type: mediaType || ''
+    };
+}
+
 function tmdbCredentials(env) {
     const token = String(env && (env.TMDB_TOKEN || env.TMDB_READ_ACCESS_TOKEN) || '').trim();
     const key = String(env && (env.TMDB_KEY || env.TMDB_API_KEY) || '').trim();
@@ -208,6 +219,87 @@ async function findFilmAffinityPage(title) {
         || found.find(result => result.title && matchesTitle(result.title))
         || (found.length === 1 ? found[0] : null);
     return chosen ? chosen.url : null;
+}
+
+async function findWikipediaMetadata(title, mediaType) {
+    const query = String(title || '').trim()
+        .replace(/\[[^\]]*(?:\d{3,4}p|4k|bluray|webrip|latino|castellano)[^\]]*\]/ig, ' ')
+        .replace(/\b(?:2160p|1080p|720p|480p|4k|uhd|bluray|brrip|webrip|dvdrip|hdtv|x26[45]|h26[45]|hevc|latino|castellano|spanish|english|subs?)\b/ig, ' ')
+        .replace(/[()[\]{}]+/g, ' ').replace(/\s{2,}/g, ' ').trim().slice(0, 160);
+    if (!query) return null;
+    const requestedYear = ((String(title).match(/\b(?:19|20)\d{2}\b/) || [])[0] || '');
+    const headers = { Accept: 'application/json', 'User-Agent': 'TvPlayerMetadata/1.0 (film information lookup)' };
+    const fetchJson = async url => {
+        const response = await fetch(url, { headers, signal: AbortSignal.timeout(5000) });
+        if (!response.ok) throw new Error(`Wikipedia HTTP ${response.status}`);
+        return response.json();
+    };
+
+    for (const language of ['es', 'en']) {
+        try {
+            const searchQuery = query + (mediaType === 'movie' ? ' película' : mediaType === 'tv' ? ' serie de televisión' : '');
+            const searchUrl = new URL(`https://${language}.wikipedia.org/w/api.php`);
+            searchUrl.search = new URLSearchParams({
+                action: 'query', list: 'search', srsearch: searchQuery, srlimit: '5',
+                format: 'json', utf8: '1'
+            });
+            const search = await fetchJson(searchUrl.href);
+            const results = (search.query && search.query.search) || [];
+            const candidate = results.map(result => {
+                const score = tmdbTitleScore(query, result.title);
+                const yearMatch = requestedYear && String(result.title).includes(requestedYear);
+                return { result, score: score + (yearMatch ? 0.15 : 0) };
+            }).sort((a, b) => b.score - a.score)[0];
+            if (!candidate || candidate.score < 0.85) continue;
+
+            const pageUrl = new URL(`https://${language}.wikipedia.org/w/api.php`);
+            pageUrl.search = new URLSearchParams({
+                action: 'query', prop: 'extracts|pageimages|pageprops', exintro: '1',
+                explaintext: '1', piprop: 'thumbnail', pithumbsize: '500', redirects: '1',
+                titles: candidate.result.title, format: 'json', utf8: '1'
+            });
+            const pageData = await fetchJson(pageUrl.href);
+            const page = Object.values((pageData.query && pageData.query.pages) || {})[0];
+            if (!page || page.missing !== undefined) continue;
+            const description = plainText(page.extract || '').slice(0, 3000);
+            let year = ((String(candidate.result.title + ' ' + description).match(/\b(?:19|20)\d{2}\b/) || [])[0] || '');
+            const genres = [];
+            const entityId = page.pageprops && page.pageprops.wikibase_item;
+            if (entityId) {
+                try {
+                    const entityUrl = new URL('https://www.wikidata.org/w/api.php');
+                    entityUrl.search = new URLSearchParams({ action: 'wbgetentities', ids: entityId, props: 'claims', format: 'json' });
+                    const entityData = await fetchJson(entityUrl.href);
+                    const claims = entityData.entities && entityData.entities[entityId] && entityData.entities[entityId].claims || {};
+                    const release = (claims.P577 || []).find(claim => claim.mainsnak && claim.mainsnak.datavalue);
+                    const releaseTime = release && release.mainsnak.datavalue.value && release.mainsnak.datavalue.value.time;
+                    if (releaseTime) year = (String(releaseTime).match(/\b(?:19|20)\d{2}\b/) || [])[0] || year;
+                    const genreIds = [...new Set((claims.P136 || []).map(claim => claim.mainsnak && claim.mainsnak.datavalue && claim.mainsnak.datavalue.value && claim.mainsnak.datavalue.value.id).filter(Boolean))].slice(0, 6);
+                    if (genreIds.length) {
+                        const labelsUrl = new URL('https://www.wikidata.org/w/api.php');
+                        labelsUrl.search = new URLSearchParams({ action: 'wbgetentities', ids: genreIds.join('|'), props: 'labels', languages: 'es|en', format: 'json' });
+                        const labelsData = await fetchJson(labelsUrl.href);
+                        for (const id of genreIds) {
+                            const labels = labelsData.entities && labelsData.entities[id] && labelsData.entities[id].labels || {};
+                            const label = (labels.es && labels.es.value) || (labels.en && labels.en.value);
+                            if (label) genres.push(label);
+                        }
+                    }
+                } catch (error) {
+                    console.warn('[metadata] Wikidata no devolvió todos los campos:', error.message);
+                }
+            }
+            if (!description && !year && !genres.length) continue;
+            return {
+                source: 'Wikipedia', title: candidate.result.title,
+                description, year, genres: [...new Set(genres)].join(', '),
+                poster: page.thumbnail && page.thumbnail.source || ''
+            };
+        } catch (error) {
+            console.warn(`[metadata] Wikipedia ${language} no disponible:`, error.message);
+        }
+    }
+    return null;
 }
 
 async function readResponseText(response) {
@@ -407,10 +499,11 @@ export async function onRequest({ request, env }) {
     const params = new URL(request.url).searchParams;
     const rawUrl = params.get('url');
     const title = String(params.get('title') || '').trim();
+    const existingDescription = String(params.get('description') || '').trim();
     const mediaType = params.get('type');
     const forceRefresh = params.get('refresh') === '1';
-    const successCache = forceRefresh ? 'no-store' : 'public, max-age=86400, s-maxage=86400';
-    const hasTmdbCredentials = !!tmdbCredentials(env);
+    const successResponse = metadata => json(metadata, 200, forceRefresh || !String(metadata && metadata.description || '').trim() || metadata.source === 'Catálogo'
+        ? 'no-store' : 'public, max-age=86400, s-maxage=86400');
     let upstreamUrl = validFilmPage(rawUrl);
     let tmdbFallback = null;
     if (rawUrl && !upstreamUrl) {
@@ -419,7 +512,7 @@ export async function onRequest({ request, env }) {
     if (title) {
         try {
             const metadata = await findTmdbMetadata(title, env, mediaType);
-            if (metadata && metadata.description) return json(metadata, 200, successCache);
+            if (metadata && metadata.description) return successResponse(metadata);
             tmdbFallback = metadata;
         } catch (error) {
             console.warn('[metadata] TMDB title lookup failed:', error.message);
@@ -430,13 +523,18 @@ export async function onRequest({ request, env }) {
         catch (error) { console.warn('[metadata] FilmAffinity title lookup failed:', error.message); }
     }
     if (!upstreamUrl) {
-        if (tmdbFallback) return json(tmdbFallback, 200, successCache);
-        if (!hasTmdbCredentials && title) {
-            return json({ error: 'No se encontraron datos; falta configurar TMDB_TOKEN o TMDB_KEY en Cloudflare Pages.' }, 503, 'no-store');
+        if (title) {
+            try {
+                const metadata = await findWikipediaMetadata(title, mediaType);
+                if (metadata) return successResponse(mergeMetadata(metadata, tmdbFallback));
+            } catch (error) {
+                console.warn('[metadata] Wikipedia title lookup failed:', error.message);
+            }
         }
+        if (tmdbFallback) return successResponse(mergeMetadata(titleOnlyMetadata(title, mediaType, existingDescription), tmdbFallback));
+        if (title) return successResponse(titleOnlyMetadata(title, mediaType, existingDescription));
         return json({ error: 'No se encontró una ficha de FilmAffinity para este título' }, 404, 'no-store');
-    }
-    let response;
+    }    let response;
     try {
         response = await fetch(`https://r.jina.ai/${upstreamUrl.href}`, forceRefresh ? {
             headers: { ...UPSTREAM_HEADERS, 'Cache-Control': 'no-cache' }
@@ -452,7 +550,7 @@ export async function onRequest({ request, env }) {
         try {
             const text = await readResponseText(response);
             const metadata = parseFilmAffinityReaderPage(text);
-            if (metadata.description) return json(mergeMetadata(metadata, tmdbFallback), 200, successCache);
+            if (metadata.description) return successResponse(mergeMetadata(metadata, tmdbFallback));
         } catch (error) {
             console.warn('[metadata] No se pudo leer Jina Reader; usando Microlink:', error.message);
         }
@@ -462,7 +560,7 @@ export async function onRequest({ request, env }) {
 
     try {
         const metadata = await readWithMarkdownNew(upstreamUrl);
-        if (metadata.description) return json(mergeMetadata(metadata, tmdbFallback), 200, successCache);
+        if (metadata.description) return successResponse(mergeMetadata(metadata, tmdbFallback));
         throw new Error('markdown.new no devolvió una sinopsis');
     } catch (error) {
         console.warn('[metadata] markdown.new no pudo leer FilmAffinity; usando Microlink:', error.message);
@@ -471,28 +569,26 @@ export async function onRequest({ request, env }) {
     try {
         const metadata = await readWithMicrolink(upstreamUrl);
         if (!metadata.description) throw new Error('Microlink no devolvió una sinopsis');
-        return json(mergeMetadata(metadata, tmdbFallback), 200, successCache);
+        return successResponse(mergeMetadata(metadata, tmdbFallback));
     } catch (error) {
         console.warn('[metadata] Tampoco se pudo leer FilmAffinity con Microlink:', error.message);
     }
 
     try {
         const metadata = await readWithFilmAffinityHtml(upstreamUrl);
-        return json(mergeMetadata(metadata, tmdbFallback), 200, successCache);
+        return successResponse(mergeMetadata(metadata, tmdbFallback));
     } catch (error) {
         console.warn('[metadata] No se pudo leer la ficha de FilmAffinity:', error.message);
     }
-    if (tmdbFallback) return json(tmdbFallback, 200, successCache);
     if (title) {
         try {
-            const metadata = await findTmdbMetadata(title, env, mediaType);
-            if (metadata) return json(metadata, 200, successCache);
+            const metadata = await findWikipediaMetadata(title, mediaType);
+            if (metadata) return successResponse(mergeMetadata(metadata, tmdbFallback));
         } catch (error) {
-            console.warn('[metadata] Tampoco se pudo obtener información de TMDB:', error.message);
+            console.warn('[metadata] Wikipedia fallback failed:', error.message);
         }
     }
-    if (!hasTmdbCredentials && title) {
-        return json({ error: 'No se encontraron datos; falta configurar TMDB_TOKEN o TMDB_KEY en Cloudflare Pages.' }, 503, 'no-store');
-    }
+    if (tmdbFallback) return successResponse(mergeMetadata(titleOnlyMetadata(title, mediaType, existingDescription), tmdbFallback));
+    if (title) return successResponse(titleOnlyMetadata(title, mediaType, existingDescription));
     return json({ error: 'No se pudo obtener la sinopsis de la película' }, 502, 'no-store');
 }

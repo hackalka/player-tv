@@ -265,7 +265,7 @@ test('manual metadata refresh disables the endpoint cache', async () => {
     }
 });
 
-test('reports the missing TMDB Pages secret instead of hiding the lookup failure', async () => {
+test('returns catalog information instead of provider configuration errors', async () => {
     const { onRequest } = await loadFunction();
     const originalFetch = global.fetch;
     global.fetch = async () => new Response('not found', { status: 404 });
@@ -273,8 +273,59 @@ test('reports the missing TMDB Pages secret instead of hiding the lookup failure
         const request = new Request('https://player-tv.pages.dev/api/metadata/filmaffinity?title=' + encodeURIComponent('Una película inexistente'));
         const response = await onRequest({ request, env: {} });
         const body = await response.json();
-        assert.equal(response.status, 503);
-        assert.match(body.error, /TMDB_TOKEN|TMDB_KEY/);
+        assert.equal(response.status, 200);
+        assert.equal(body.source, 'Catálogo');
+        assert.equal(body.year, '');
+        assert.match(body.description, /inexistente/);
+        assert.doesNotMatch(JSON.stringify(body), /TMDB_TOKEN|TMDB_KEY/);
+    } finally {
+        global.fetch = originalFetch;
+    }
+});
+
+test('uses Wikipedia and Wikidata when TMDB and FilmAffinity have no metadata', async () => {
+    const { onRequest } = await loadFunction();
+    const originalFetch = global.fetch;
+    global.fetch = async url => {
+        const requestedUrl = new URL(String(url));
+        if (requestedUrl.hostname === 'api.themoviedb.org' && requestedUrl.pathname.startsWith('/3/search/')) {
+            return Response.json({ results: [] });
+        }
+        if (requestedUrl.hostname === 'www.filmaffinity.com' || requestedUrl.hostname === 'r.jina.ai') {
+            return new Response('not found', { status: 404 });
+        }
+        if (requestedUrl.hostname === 'es.wikipedia.org' && requestedUrl.searchParams.get('list') === 'search') {
+            return Response.json({ query: { search: [{ title: 'El diario de Ana Frank (película de 1980)' }] } });
+        }
+        if (requestedUrl.hostname === 'es.wikipedia.org' && requestedUrl.searchParams.get('prop')) {
+            return Response.json({ query: { pages: { 42: {
+                title: 'El diario de Ana Frank (película de 1980)',
+                extract: 'Película dramática estrenada en 1980 sobre la vida de Ana Frank.',
+                pageprops: { wikibase_item: 'Q4242' },
+                thumbnail: { source: 'https://upload.wikimedia.org/ana-frank.jpg' }
+            } } } });
+        }
+        if (requestedUrl.hostname === 'www.wikidata.org' && requestedUrl.searchParams.get('props') === 'claims') {
+            return Response.json({ entities: { Q4242: { claims: {
+                P577: [{ mainsnak: { datavalue: { value: { time: '+1980-01-01T00:00:00Z' } } } }],
+                P136: [{ mainsnak: { datavalue: { value: { id: 'Q11399' } } } }]
+            } } } });
+        }
+        if (requestedUrl.hostname === 'www.wikidata.org' && requestedUrl.searchParams.get('props') === 'labels') {
+            return Response.json({ entities: { Q11399: { labels: { es: { value: 'Drama' } } } } });
+        }
+        return new Response('not found', { status: 404 });
+    };
+    try {
+        const request = new Request('https://player-tv.pages.dev/api/metadata/filmaffinity?title=' + encodeURIComponent('El diario de Ana Frank (1980)') + '&type=movie');
+        const response = await onRequest({ request, env: { TMDB_TOKEN: 'test-read-token' } });
+        const body = await response.json();
+        assert.equal(response.status, 200);
+        assert.equal(body.source, 'Wikipedia');
+        assert.match(body.description, /vida de Ana Frank/);
+        assert.equal(body.year, '1980');
+        assert.equal(body.genres, 'Drama');
+        assert.equal(body.poster, 'https://upload.wikimedia.org/ana-frank.jpg');
     } finally {
         global.fetch = originalFetch;
     }

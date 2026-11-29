@@ -749,7 +749,7 @@ const Detail = {
             };
         };
         const readFromServer = async () => {
-            const params = new URLSearchParams({ title: item.title || '' });
+            const params = new URLSearchParams({ title: item.title || '', description: item.description || '' });
             if (link) params.set('url', link.url);
             const requestedType = item.isSeries || item.categoryType === 'series' ? 'tv'
                 : item.categoryType === 'movie' ? 'movie' : '';
@@ -778,7 +778,8 @@ const Detail = {
             return readFromBrowserFallback();
         }).then(metadata => {
             applyItemMetadata(item, metadata);
-            saveItemMetadataCache(item, metadata, metadata.description ? 0 : 10 * 60 * 1000);
+            const hasSynopsis = !!metadata.description && metadata.source !== 'Catálogo';
+            saveItemMetadataCache(item, metadata, hasSynopsis ? 0 : 10 * 60 * 1000);
             if (metadata.trailerKey) {
                 item.trailerKey = metadata.trailerKey;
                 if (this.current === item) {
@@ -801,9 +802,7 @@ const Detail = {
             console.warn('[metadata] No se pudieron cargar los metadatos:', error.message);
             if (opts.silent) saveItemMetadataCache(item, null, error.status === 404 ? 12 * 60 * 60 * 1000 : 10 * 60 * 1000);
             if (this.current === item && !el.playerModal.hidden) {
-                el.modalDescription.innerText = item.description || (error.status === 503
-                    ? error.message
-                    : 'Sin descripción disponible. Pulsa «Actualizar datos» para volver a buscar.');
+                el.modalDescription.innerText = item.description || `Información del catálogo: ${item.title || 'vídeo'}${item.year ? ` (${item.year})` : ''}.`;
             }
             return null;
         }).finally(() => {
@@ -1815,7 +1814,8 @@ function readItemMetadataCache(item) {
     try {
         const cache = JSON.parse(localStorage.getItem(ITEM_METADATA_CACHE_KEY) || '{}');
         const entry = cache[itemMetadataCacheId(item)];
-        const hasSynopsis = !!(entry && entry.metadata && String(entry.metadata.description || '').trim());
+        const hasSynopsis = !!(entry && entry.metadata && entry.metadata.source !== 'Catálogo'
+            && String(entry.metadata.description || '').trim());
         const ttl = hasSynopsis ? 90 * 24 * 60 * 60 * 1000 : (entry && entry.retryAfter || 10 * 60 * 1000);
         if (!entry || Date.now() - entry.savedAt > ttl) return null;
         return entry;
