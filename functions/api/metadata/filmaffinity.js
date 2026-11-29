@@ -103,9 +103,17 @@ function parseFilmAffinityGenres(source) {
 }
 
 function parseFilmAffinityTrailer(source) {
-    const section = String(source || '').match(/\bTr[aá]iler\b[\s\S]{0,500}/i);
-    const link = section && section[0].match(/https?:\/\/(?:www\.)?(?:youtube\.com\/(?:watch\?v=|embed\/)|youtu\.be\/)([\w-]{11})/i);
-    return link ? link[1] : '';
+    const section = String(source || '').match(/\bTr[aá]iler\b[\s\S]{0,1200}/i);
+    const links = section && section[0].match(/https?:\/\/[^\s)\]"']+/gi) || [];
+    for (const link of links) {
+        try {
+            const url = new URL(link.replace(/[.,;]+$/, ''));
+            if (!/(^|\.)youtube(?:-nocookie)?\.com$/i.test(url.hostname) && !/(^|\.)youtu\.be$/i.test(url.hostname)) continue;
+            const id = url.searchParams.get('v') || (url.pathname.match(/\/(?:embed|shorts|live)?\/?([\w-]{11})/i) || [])[1] || '';
+            if (/^[\w-]{11}$/.test(id)) return id;
+        } catch { }
+    }
+    return '';
 }
 
 export function parseFilmAffinityReaderPage(text) {
@@ -121,10 +129,11 @@ export function parseFilmAffinityReaderPage(text) {
 
 function parseMicrolinkMetadata(data) {
     const pageText = String(data && (data.page || data.text) || '');
-    const bodyMatch = pageText.match(/\bSinopsis\s*:?\s*([\s\S]*?)(?:\s*\(FILMAFFINITY\)|\s+(?:Sobre las pel[ií]culas|Cr[ií]ticas|Reparto|Duraci[oó]n)\b|$)/i);
+    const sourceText = [pageText, data && data.description].filter(Boolean).join('\n');
+    const bodyMatch = sourceText.match(/\bSinopsis\s*:?\s*([\s\S]*?)(?:\s*\(FILMAFFINITY\)|\s+(?:Sobre las pel[ií]culas|Cr[ií]ticas|Reparto|Duraci[oó]n)\b|$)/i);
     let description = cleanSynopsis(bodyMatch && bodyMatch[1]);
     const year = ((plainText(data && data.title).match(/\b(?:19|20)\d{2}\b/) || [])[0] || '');
-    return { source: 'FilmAffinity', description, year, genres: parseFilmAffinityGenres(pageText), trailerKey: parseFilmAffinityTrailer(pageText) };
+    return { source: 'FilmAffinity', description, year, genres: parseFilmAffinityGenres(sourceText), trailerKey: parseFilmAffinityTrailer(sourceText) };
 }
 
 async function readWithMicrolink(targetUrl) {

@@ -647,9 +647,17 @@ const Detail = {
             return [...new Set(values.filter(Boolean))].join(', ');
         };
         const extractTrailer = text => {
-            const section = String(text || '').match(/\bTr[aá]iler\b[\s\S]{0,500}/i);
-            const match = section && section[0].match(/https?:\/\/(?:www\.)?(?:youtube\.com\/(?:watch\?v=|embed\/)|youtu\.be\/)([\w-]{11})/i);
-            return match ? match[1] : '';
+            const section = String(text || '').match(/\bTr[aá]iler\b[\s\S]{0,1200}/i);
+            const links = section && section[0].match(/https?:\/\/[^\s)\]"']+/gi) || [];
+            for (const link of links) {
+                try {
+                    const url = new URL(link.replace(/[.,;]+$/, ''));
+                    if (!/(^|\.)youtube(?:-nocookie)?\.com$/i.test(url.hostname) && !/(^|\.)youtu\.be$/i.test(url.hostname)) continue;
+                    const id = url.searchParams.get('v') || (url.pathname.match(/\/(?:embed|shorts|live)?\/?([\w-]{11})/i) || [])[1] || '';
+                    if (/^[\w-]{11}$/.test(id)) return id;
+                } catch { }
+            }
+            return '';
         };
 
         const readFromBrowser = async () => {
@@ -683,13 +691,14 @@ const Detail = {
             const payload = await response.json();
             if (payload.status !== 'success') throw new Error(payload.message || 'Microlink no pudo leer la ficha');
             const data = payload.data || {};
-            const description = extractSynopsis(data.page || data.text || '');
+            const pageText = [data.page, data.text, data.description].filter(Boolean).join('\n');
+            const description = [data.page, data.text, data.description].map(extractSynopsis).find(Boolean) || '';
             if (!description) throw new Error('Microlink no devolvio una sinopsis');
             return {
                 description,
                 year: ((String(data.title || '').match(/\b(?:19|20)\d{2}\b/)) || [])[0] || '',
-                genres: extractGenres(data.page || data.text || ''),
-                trailerKey: extractTrailer(data.page || data.text || '')
+                genres: extractGenres(pageText),
+                trailerKey: extractTrailer(pageText)
             };
         };
         const readFromServer = async () => {
@@ -715,7 +724,7 @@ const Detail = {
                 });
                 Netflix.populateFilters();
             }
-            if (!item.trailer && !item.trailerKey && metadata.trailerKey) {
+            if (metadata.trailerKey) {
                 item.trailerKey = metadata.trailerKey;
                 if (this.current === item) {
                     this._currentTrailer = metadata.trailerKey;
