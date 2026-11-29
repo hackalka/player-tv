@@ -169,6 +169,42 @@ test('enriches a title-only video with TMDB metadata using the server-side beare
     }
 });
 
+test('uses FilmAffinity for the synopsis when TMDB only provides artwork', async () => {
+    const { onRequest } = await loadFunction();
+    const originalFetch = global.fetch;
+    const requested = [];
+    global.fetch = async (url, options) => {
+        const value = String(url);
+        requested.push(value);
+        if (value.startsWith('https://api.themoviedb.org/3/search/movie')) {
+            return Response.json({ results: [{ id: 812, title: 'Chiara Ferragni: De frente', poster_path: '/chiara.jpg', overview: '' }] });
+        }
+        if (value.startsWith('https://api.themoviedb.org/3/search/tv')) return Response.json({ results: [] });
+        if (value.startsWith('https://api.themoviedb.org/3/movie/812')) {
+            return Response.json({ id: 812, title: 'Chiara Ferragni: De frente', poster_path: '/chiara.jpg', overview: '' });
+        }
+        if (value.includes('filmaffinity.com/es/search.php')) {
+            return new Response('[Chiara Ferragni: De frente](https://www.filmaffinity.com/es/film123456.html)');
+        }
+        if (value.includes('filmaffinity.com/es/film123456.html')) {
+            return new Response('Title: Chiara Ferragni: De frente\nSinopsis La vida de Chiara Ferragni contada desde dentro. (FILMAFFINITY)');
+        }
+        return new Response('reader unavailable', { status: 503 });
+    };
+    try {
+        const request = new Request('https://player-tv.pages.dev/api/metadata/filmaffinity?title=' + encodeURIComponent('Chiara Ferragni: De frente') + '&type=movie');
+        const response = await onRequest({ request, env: { TMDB_TOKEN: 'test-read-token' } });
+        const metadata = await response.json();
+        assert.equal(response.status, 200);
+        assert.equal(metadata.description, 'La vida de Chiara Ferragni contada desde dentro.');
+        assert.equal(metadata.poster, 'https://image.tmdb.org/t/p/w500/chiara.jpg');
+        assert.equal(metadata.source, 'FilmAffinity');
+        assert.ok(requested.findIndex(url => url.startsWith('https://api.themoviedb.org/3/search/movie')) < requested.findIndex(url => url.includes('filmaffinity.com/es/search.php')));
+    } finally {
+        global.fetch = originalFetch;
+    }
+});
+
 test('rejects reader responses without a synopsis instead of caching empty metadata', async () => {
     const { onRequest } = await loadFunction();
     const originalFetch = global.fetch;

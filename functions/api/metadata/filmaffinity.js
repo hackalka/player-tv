@@ -33,6 +33,15 @@ function validFilmPage(rawUrl) {
     return new URL(url.pathname, 'https://www.filmaffinity.com');
 }
 
+function mergeMetadata(primary, fallback) {
+    if (!fallback) return primary;
+    const merged = { ...fallback, ...primary };
+    for (const field of ['description', 'year', 'rating', 'genres', 'title', 'poster', 'backdrop', 'runtime', 'tmdbId', 'type']) {
+        if (!primary[field] && fallback[field]) merged[field] = fallback[field];
+    }
+    return merged;
+}
+
 function tmdbCredentials(env) {
     const token = String(env && (env.TMDB_TOKEN || env.TMDB_READ_ACCESS_TOKEN) || '').trim();
     const key = String(env && (env.TMDB_KEY || env.TMDB_API_KEY) || '').trim();
@@ -394,23 +403,27 @@ export async function onRequest({ request, env }) {
     const title = String(params.get('title') || '').trim();
     const mediaType = params.get('type');
     let upstreamUrl = validFilmPage(rawUrl);
+    let tmdbFallback = null;
     if (rawUrl && !upstreamUrl) {
         return json({ error: 'Se requiere una URL válida de una ficha de FilmAffinity' }, 400, 'no-store');
     }
-    if (!upstreamUrl && title) {
+    if (title) {
         try {
             const metadata = await findTmdbMetadata(title, env, mediaType);
-            if (metadata) return json(metadata, 200, 'public, max-age=86400, s-maxage=86400');
+            if (metadata && metadata.description) return json(metadata, 200, 'public, max-age=86400, s-maxage=86400');
+            tmdbFallback = metadata;
         } catch (error) {
-            console.warn('[metadata] No se pudo buscar el título en TMDB:', error.message);
+            console.warn('[metadata] TMDB title lookup failed:', error.message);
         }
+    }
+    if (!upstreamUrl && title) {
         try { upstreamUrl = await findFilmAffinityPage(title); }
-        catch (error) { console.warn('[metadata] No se pudo buscar el título en FilmAffinity:', error.message); }
+        catch (error) { console.warn('[metadata] FilmAffinity title lookup failed:', error.message); }
     }
     if (!upstreamUrl) {
+        if (tmdbFallback) return json(tmdbFallback, 200, 'public, max-age=86400, s-maxage=86400');
         return json({ error: 'No se encontró una ficha de FilmAffinity para este título' }, 404, 'no-store');
     }
-
     let response;
     try {
         response = await fetch(`https://r.jina.ai/${upstreamUrl.href}`, {
@@ -425,7 +438,7 @@ export async function onRequest({ request, env }) {
         try {
             const text = await readResponseText(response);
             const metadata = parseFilmAffinityReaderPage(text);
-            if (metadata.description) return json(metadata, 200, 'public, max-age=86400, s-maxage=86400');
+            if (metadata.description) return json(mergeMetadata(metadata, tmdbFallback), 200, 'public, max-age=86400, s-maxage=86400');
         } catch (error) {
             console.warn('[metadata] No se pudo leer Jina Reader; usando Microlink:', error.message);
         }
@@ -435,7 +448,7 @@ export async function onRequest({ request, env }) {
 
     try {
         const metadata = await readWithMarkdownNew(upstreamUrl);
-        if (metadata.description) return json(metadata, 200, 'public, max-age=86400, s-maxage=86400');
+        if (metadata.description) return json(mergeMetadata(metadata, tmdbFallback), 200, 'public, max-age=86400, s-maxage=86400');
         throw new Error('markdown.new no devolvió una sinopsis');
     } catch (error) {
         console.warn('[metadata] markdown.new no pudo leer FilmAffinity; usando Microlink:', error.message);
@@ -444,21 +457,22 @@ export async function onRequest({ request, env }) {
     try {
         const metadata = await readWithMicrolink(upstreamUrl);
         if (!metadata.description) throw new Error('Microlink no devolvió una sinopsis');
-        return json(metadata, 200, 'public, max-age=86400, s-maxage=86400');
+        return json(mergeMetadata(metadata, tmdbFallback), 200, 'public, max-age=86400, s-maxage=86400');
     } catch (error) {
         console.warn('[metadata] Tampoco se pudo leer FilmAffinity con Microlink:', error.message);
     }
 
     try {
         const metadata = await readWithFilmAffinityHtml(upstreamUrl);
-        return json(metadata, 200, 'public, max-age=86400, s-maxage=86400');
+        return json(mergeMetadata(metadata, tmdbFallback), 200, 'public, max-age=86400, s-maxage=86400');
     } catch (error) {
         console.warn('[metadata] No se pudo leer la ficha de FilmAffinity:', error.message);
     }
+    if (tmdbFallback) return json(tmdbFallback, 200, 'public, max-age=86400, s-maxage=86400');
     if (title) {
         try {
             const metadata = await findTmdbMetadata(title, env, mediaType);
-            if (metadata) return json(metadata, 200, 'public, max-age=86400, s-maxage=86400');
+            if (metadata) return json(mergeMetadata(metadata, tmdbFallback), 200, 'public, max-age=86400, s-maxage=86400');
         } catch (error) {
             console.warn('[metadata] Tampoco se pudo obtener información de TMDB:', error.message);
         }
