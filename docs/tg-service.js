@@ -22,6 +22,7 @@
             this._refCache = new Map();
             this._chanCache = new Map();
             this._autoTopicsCache = null;
+            this._groupsListCache = null;
         }
 
         async resolveGroup() {
@@ -111,11 +112,12 @@
         async getForumTopics(options) {
             options = options || {};
             const tags = options.stopAfterAutoTag ? this._autoTags() : [];
+            const maxPages = Math.max(1, Math.min(100, Number(options.maxPages) || 100));
             const entity = await this.resolveGroup();
             try {
                 const topics = [], seen = new Set();
                 let offsetDate = 0, offsetId = 0, offsetTopic = 0;
-                for (let page = 0; page < 100; page++) {
+                for (let page = 0; page < maxPages; page++) {
                     const res = await this.client.invoke(new Api.channels.GetForumTopics({
                         channel: entity, limit: 100, offsetDate, offsetId, offsetTopic
                     }));
@@ -157,7 +159,9 @@
         async hasAutoTopics() {
             const tags = this._autoTags();
             if (!tags.length) return false;
-            const topics = await this.getForumTopics({ stopAfterAutoTag: true });
+            // La comprobación de elegibilidad solo necesita detectar una carpeta
+            // reciente; no recorrer miles de temas de cada foro de la cuenta.
+            const topics = await this.getForumTopics({ stopAfterAutoTag: true, maxPages: 5 });
             return topics.some(topic =>
                 tags.some(tag => String(topic.title || '').toLowerCase().includes(tag))
             );
@@ -819,6 +823,9 @@
 
         // Lista los diálogos de Telegram disponibles para seleccionar un catálogo.
         async getMisGrupos() {
+            if (this._groupsListCache && Date.now() - this._groupsListCache.time < 5 * 60 * 1000) {
+                return this._groupsListCache.groups;
+            }
             const out = [];
             try {
                 // Sin limite practico: 5000 dialogos cubre cualquier cuenta real.
@@ -885,6 +892,7 @@
             await Promise.all(workers);
             const filtered = out.filter(group => eligible.has(group.peerId));
             filtered.sort((a, b) => (b.unread - a.unread) || a.title.localeCompare(b.title));
+            this._groupsListCache = { time: Date.now(), groups: filtered };
             return filtered;
         }
 

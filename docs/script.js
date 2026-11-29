@@ -1710,6 +1710,7 @@ document.addEventListener('keydown', (e) => {
 
 let groupLoadVersion = 0;
 let groupChoicesPromise = null;
+let groupChoicesLoadedAt = 0;
 
 function canonicalFilmAffinityUrl(rawUrl) {
     try {
@@ -1961,18 +1962,28 @@ function renderGroupsPage() {
     </section>`;
     const search = $('#groups-search');
     search.oninput = () => renderGroupsList(search.value);
-    if (state.groups.length) {
-        renderGroupsList('');
-        return;
+    const me = state.account || {};
+    let cached = null;
+    try {
+        cached = JSON.parse(localStorage.getItem(groupPreferenceKey(me, 'choices')) || 'null');
+        if (!state.groups.length && cached && Array.isArray(cached.groups)) {
+            setCatalogGroups(cached.groups, me, false);
+        }
+    } catch {}
+    if (state.groups.length) renderGroupsList('');
+    else {
+        const list = $('#groups-list');
+        if (list) list.innerHTML = '<div class="empty-state">Buscando tus grupos de Telegram...</div>';
     }
-    const list = $('#groups-list');
-    if (list) list.innerHTML = '<div class="empty-state">Buscando tus grupos de Telegram...</div>';
+    const cacheTime = groupChoicesLoadedAt || Number(cached && cached.savedAt) || 0;
+    if (Date.now() - cacheTime < 5 * 60 * 1000) return;
     if (!groupChoicesPromise) {
         groupChoicesPromise = api('/api/groups').then(result => {
             setCatalogGroups(result.groups, state.account || {});
             renderGroupsList(search.value);
         }).catch(error => {
-            if (list) list.innerHTML = `<div class="empty-state">No se pudieron cargar los grupos.<br>${escapeHtml(error.message)}</div>`;
+            const list = $('#groups-list');
+            if (list && !state.groups.length) list.innerHTML = `<div class="empty-state">No se pudieron cargar los grupos.<br>${escapeHtml(error.message)}</div>`;
         }).finally(() => { groupChoicesPromise = null; });
     }
 }
@@ -1982,7 +1993,7 @@ function openGroupsPage() {
     renderGroupsPage();
 }
 
-function setCatalogGroups(groups, me) {
+function setCatalogGroups(groups, me, persist = true) {
     const configuredId = String((window.TVP_CONFIG && window.TVP_CONFIG.groupId) || '').trim();
     const seenGroups = new Set();
     const choices = (groups || []).filter(group => {
@@ -1998,6 +2009,12 @@ function setCatalogGroups(groups, me) {
     state.account = me;
     state.groupPreferenceKey = groupPreferenceKey(me, 'selected');
     state.groups = choices;
+    if (persist) {
+        groupChoicesLoadedAt = Date.now();
+        try {
+            localStorage.setItem(groupPreferenceKey(me, 'choices'), JSON.stringify({ savedAt: groupChoicesLoadedAt, groups: choices }));
+        } catch {}
+    }
     if (el.groupsTabBtn) el.groupsTabBtn.hidden = !choices.length;
     const configuredUsername = configuredId.replace(/^@/, '').toLowerCase();
     let selected = '', favorites = [];
