@@ -205,6 +205,81 @@ test('uses FilmAffinity for the synopsis when TMDB only provides artwork', async
     }
 });
 
+test('keeps TMDB year and genres when FilmAffinity supplies the missing synopsis', async () => {
+    const { onRequest } = await loadFunction();
+    const originalFetch = global.fetch;
+    let normalizedQuery = '';
+    global.fetch = async url => {
+        const requestedUrl = new URL(String(url));
+        if (requestedUrl.pathname === '/3/search/movie' && requestedUrl.searchParams.get('language') === 'es-ES') {
+            normalizedQuery = requestedUrl.searchParams.get('query');
+            return Response.json({ results: [{ id: 1980, title: 'El diario de Ana Frank', release_date: '1980-01-01' }] });
+        }
+        if (requestedUrl.pathname === '/3/search/movie') return Response.json({ results: [] });
+        if (requestedUrl.pathname === '/3/movie/1980') {
+            return Response.json({ id: 1980, title: 'El diario de Ana Frank', release_date: '1980-01-01', genres: [{ name: 'Drama' }] });
+        }
+        if (requestedUrl.hostname === 'r.jina.ai' && requestedUrl.href.includes('/search.php')) {
+            return new Response('[El diario de Ana Frank](https://www.filmaffinity.com/es/film123456.html)');
+        }
+        if (requestedUrl.hostname === 'r.jina.ai' && requestedUrl.href.includes('/film123456.html')) {
+            return new Response('Title: El diario de Ana Frank (1980)\nSinopsis La historia de Ana Frank durante la Segunda Guerra Mundial. (FILMAFFINITY)');
+        }
+        return new Response('Not found', { status: 404 });
+    };
+    try {
+        const request = new Request('https://player-tv.pages.dev/api/metadata/filmaffinity?title=' + encodeURIComponent('El diario de Ana Frank (1980)') + '&type=movie');
+        const response = await onRequest({ request, env: { TMDB_TOKEN: 'test-read-token' } });
+        const metadata = await response.json();
+        assert.equal(response.status, 200);
+        assert.equal(normalizedQuery, 'El diario de Ana Frank');
+        assert.equal(metadata.description, 'La historia de Ana Frank durante la Segunda Guerra Mundial.');
+        assert.equal(metadata.year, '1980');
+        assert.equal(metadata.genres, 'Drama');
+    } finally {
+        global.fetch = originalFetch;
+    }
+});
+
+test('manual metadata refresh disables the endpoint cache', async () => {
+    const { onRequest } = await loadFunction();
+    const originalFetch = global.fetch;
+    global.fetch = async url => {
+        const requestedUrl = new URL(String(url));
+        if (requestedUrl.pathname === '/3/search/movie') {
+            return Response.json({ results: [{ id: 812, title: 'Chiara Ferragni: De frente', overview: 'Sinopsis nueva.', poster_path: '/chiara.jpg' }] });
+        }
+        if (requestedUrl.pathname === '/3/movie/812') {
+            return Response.json({ id: 812, title: 'Chiara Ferragni: De frente', overview: 'Sinopsis nueva.', poster_path: '/chiara.jpg' });
+        }
+        return Response.json({ results: [] });
+    };
+    try {
+        const request = new Request('https://player-tv.pages.dev/api/metadata/filmaffinity?title=' + encodeURIComponent('Chiara Ferragni: De frente') + '&type=movie&refresh=1');
+        const response = await onRequest({ request, env: { TMDB_TOKEN: 'test-read-token' } });
+        assert.equal(response.status, 200);
+        assert.equal(response.headers.get('cache-control'), 'no-store');
+        assert.equal((await response.json()).description, 'Sinopsis nueva.');
+    } finally {
+        global.fetch = originalFetch;
+    }
+});
+
+test('reports the missing TMDB Pages secret instead of hiding the lookup failure', async () => {
+    const { onRequest } = await loadFunction();
+    const originalFetch = global.fetch;
+    global.fetch = async () => new Response('not found', { status: 404 });
+    try {
+        const request = new Request('https://player-tv.pages.dev/api/metadata/filmaffinity?title=' + encodeURIComponent('Una película inexistente'));
+        const response = await onRequest({ request, env: {} });
+        const body = await response.json();
+        assert.equal(response.status, 503);
+        assert.match(body.error, /TMDB_TOKEN|TMDB_KEY/);
+    } finally {
+        global.fetch = originalFetch;
+    }
+});
+
 test('rejects reader responses without a synopsis instead of caching empty metadata', async () => {
     const { onRequest } = await loadFunction();
     const originalFetch = global.fetch;

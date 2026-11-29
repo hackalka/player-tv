@@ -228,6 +228,7 @@ const el = {
     modalDescription: $('#modal-description'),
     modalYear: $('#modal-year'),
     modalDuration: $('#modal-duration'),
+    metadataRefreshBtn: $('#metadata-refresh-btn'),
     searchBtn: $('.search-btn'),
     searchOverlay: $('#search-overlay'),
     searchInput: $('#search-input'),
@@ -551,7 +552,7 @@ const Detail = {
         const eps = item.episodes || [];
         const hasLinks = !!(item.links && item.links.length);
         el.modalTitle.innerText = item.title || '';
-        el.modalYear.innerText = item.year || '';
+        el.modalYear.innerText = item.year || ((String(item.title || '').match(/\b(?:19|20)\d{2}\b/) || [])[0] || '');
         el.modalDuration.innerText = (eps.length > 1) ? `${eps.length} episodios`
             : (hasLinks ? `${item.links.length} ${item.links.length === 1 ? 'enlace' : 'enlaces'}`
             : (item.duration || (eps[0] && eps[0].duration) || item.size || ''));
@@ -608,6 +609,19 @@ const Detail = {
         ExternalPlayers.render(primary);
         this.renderSimilar(item);
         this._loadFilmAffinityMetadata(item);
+        if (el.metadataRefreshBtn) {
+            el.metadataRefreshBtn.disabled = false;
+            el.metadataRefreshBtn.textContent = '↻ Actualizar datos';
+            el.metadataRefreshBtn.onclick = async () => {
+                el.metadataRefreshBtn.disabled = true;
+                el.metadataRefreshBtn.textContent = 'Buscando en TMDB…';
+                try { await this._loadFilmAffinityMetadata(item, { force: true }); }
+                finally {
+                    el.metadataRefreshBtn.disabled = false;
+                    el.metadataRefreshBtn.textContent = '↻ Actualizar datos';
+                }
+            };
+        }
         el.detailPlay.hidden = hasLinks || !(primary && (primary.isVideo || primary.streamUrl || primary.playableInBrowser));
         el.detailPlay.onclick = () => Player.play(Detail.primary, item);
         el.favBtn.onclick = () => { Store.toggleFav(item); this.updateFav(); CloudStore.saveFavs(); };
@@ -648,12 +662,13 @@ const Detail = {
         }).find(candidate => candidate && candidate.metadataSource.kind === 'filmaffinity');
         if (item._metadataRequest) {
             if (!opts.silent && this.current === item) el.modalDescription.innerText = 'Cargando sinopsis…';
+            if (opts.force) return item._metadataRequest.then(() => this._loadFilmAffinityMetadata(item, opts));
             return item._metadataRequest;
         }
         const cached = readItemMetadataCache(item);
         if (cached) {
             applyItemMetadata(item, cached.metadata);
-            if (!cached.metadata) return Promise.resolve(null);
+            if (!cached.metadata && opts.silent && !opts.force) return Promise.resolve(null);
             if (this.current === item) this._updateFilmAffinityView(item);
         }
         if (!opts.silent) el.modalDescription.innerText = 'Cargando sinopsis…';
@@ -739,15 +754,18 @@ const Detail = {
             const requestedType = item.isSeries || item.categoryType === 'series' ? 'tv'
                 : item.categoryType === 'movie' ? 'movie' : '';
             if (requestedType) params.set('type', requestedType);
+            if (opts.force) params.set('refresh', '1');
             const response = await fetch('/api/metadata/filmaffinity?' + params.toString(), {
-                headers: { Accept: 'application/json' }
+                headers: { Accept: 'application/json' },
+                cache: opts.force ? 'no-store' : 'default'
             });
+            const payload = await response.json();
             if (!response.ok) {
-                const error = new Error('Servidor de metadatos HTTP ' + response.status);
+                const error = new Error(payload.error || 'Servidor de metadatos HTTP ' + response.status);
                 error.status = response.status;
                 throw error;
             }
-            return response.json();
+            return payload;
         };
 
         const readFromBrowserFallback = () => readFromBrowser().catch(error => {
@@ -760,7 +778,7 @@ const Detail = {
             return readFromBrowserFallback();
         }).then(metadata => {
             applyItemMetadata(item, metadata);
-            saveItemMetadataCache(item, metadata);
+            saveItemMetadataCache(item, metadata, metadata.description ? 0 : 10 * 60 * 1000);
             if (metadata.trailerKey) {
                 item.trailerKey = metadata.trailerKey;
                 if (this.current === item) {
@@ -783,7 +801,9 @@ const Detail = {
             console.warn('[metadata] No se pudieron cargar los metadatos:', error.message);
             if (opts.silent) saveItemMetadataCache(item, null, error.status === 404 ? 12 * 60 * 60 * 1000 : 10 * 60 * 1000);
             if (this.current === item && !el.playerModal.hidden) {
-                el.modalDescription.innerText = 'Sin descripción disponible.';
+                el.modalDescription.innerText = item.description || (error.status === 503
+                    ? error.message
+                    : 'Sin descripción disponible. Pulsa «Actualizar datos» para volver a buscar.');
             }
             return null;
         }).finally(() => {
@@ -794,7 +814,7 @@ const Detail = {
     },
 
     _updateFilmAffinityView(item) {
-        el.modalYear.innerText = item.year || '';
+        el.modalYear.innerText = item.year || ((String(item.title || '').match(/\b(?:19|20)\d{2}\b/) || [])[0] || '');
         if (el.modalRating) el.modalRating.innerText = item.meta && item.meta.rating ? ('★ ' + item.meta.rating) : '';
         if (!el.modalDescription.hidden) {
             el.modalDescription.innerText = item.description || 'Sin descripción disponible.';
@@ -1795,7 +1815,8 @@ function readItemMetadataCache(item) {
     try {
         const cache = JSON.parse(localStorage.getItem(ITEM_METADATA_CACHE_KEY) || '{}');
         const entry = cache[itemMetadataCacheId(item)];
-        const ttl = entry && entry.metadata ? 90 * 24 * 60 * 60 * 1000 : (entry && entry.retryAfter || 10 * 60 * 1000);
+        const hasSynopsis = !!(entry && entry.metadata && String(entry.metadata.description || '').trim());
+        const ttl = hasSynopsis ? 90 * 24 * 60 * 60 * 1000 : (entry && entry.retryAfter || 10 * 60 * 1000);
         if (!entry || Date.now() - entry.savedAt > ttl) return null;
         return entry;
     } catch { return null; }

@@ -1046,6 +1046,15 @@ a.source-btn { text-decoration: none; }
 
 /* Ficha: chips de género + nota (con tus colores, sin amarillo) */
 .detail-genres { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 12px; }
+.metadata-refresh-btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    min-height: 32px; margin: 0 0 8px; padding: 5px 10px;
+    border: 1px solid rgba(255,255,255,.2); border-radius: 5px;
+    background: rgba(255,255,255,.08); color: #fff; font: inherit; font-size: .8rem;
+    cursor: pointer;
+}
+.metadata-refresh-btn:hover:not(:disabled), .metadata-refresh-btn:focus-visible { background: #3b3b3b; outline: 2px solid rgba(255,255,255,.55); }
+.metadata-refresh-btn:disabled { opacity: .65; cursor: progress; }
 .chip { padding: 4px 10px; border-radius: 999px; background: rgba(255,255,255,.08); color: #fff; font-size: .78rem; }
 .modal-meta .rating { color: var(--netflix-red); font-weight: 700; }
 .modal-meta .duration { color: var(--netflix-light-gray); }
