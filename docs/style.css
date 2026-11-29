@@ -830,10 +830,16 @@ body { font-family: 'Roboto', 'Helvetica Neue', Helvetica, Arial, sans-serif; }
 .detail-modal .detail-title { text-shadow: none; margin: 0 0 12px; }
 .detail-modal .detail-body { display: block; margin: 0; }
 .detail-modal .detail-poster { display: none; }
-.detail-modal .modal-meta .rating,
+.detail-modal .modal-meta { display: flex; align-items: center; gap: 9px; margin: 2px 0 12px; }
+.detail-modal .modal-meta .rating { display: inline-flex; align-items: center; color: #fff; background: var(--netflix-red); border-radius: 3px; padding: 2px 5px; font-size: .72rem; }
+.detail-modal .modal-meta .year,
 .detail-modal .modal-meta .duration,
-.detail-modal .modal-meta .quality { display: none; }
-.detail-modal .modal-meta { margin: 2px 0 8px; }
+.detail-modal .modal-meta .quality { display: inline; color: #d2d2d2; font-size: .78rem; }
+.detail-modal .detail-actions { display: flex; flex-direction: column; align-items: stretch; gap: 7px; margin: 8px 0 14px; }
+.detail-modal .detail-actions .btn { width: 100%; min-height: 42px; justify-content: center; }
+.detail-modal .detail-actions .btn-fav { min-height: 36px; }
+.detail-social-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 18px; }
+.detail-social-actions .btn { flex: 1 1 130px; min-height: 40px; justify-content: center; }
 .detail-modal .modal-description { max-width: 900px; line-height: 1.55; }
 .similar-section { padding: 0 40px 34px; }
 .similar-section h3 { color: #fff; font-size: 1.2rem; margin: 0 0 12px; }

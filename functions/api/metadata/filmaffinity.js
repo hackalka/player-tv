@@ -33,6 +33,27 @@ function validFilmPage(rawUrl) {
     return new URL(url.pathname, 'https://www.filmaffinity.com');
 }
 
+async function findFilmAffinityPage(title) {
+    const query = String(title || '').trim().slice(0, 160);
+    if (!query) return null;
+    const searchUrl = new URL('https://www.filmaffinity.com/es/search.php');
+    searchUrl.searchParams.set('stext', query);
+    searchUrl.searchParams.set('stype', 'all');
+    const response = await fetch(`https://r.jina.ai/${searchUrl.href}`, { headers: UPSTREAM_HEADERS });
+    if (!response.ok) throw new Error(`FilmAffinity search HTTP ${response.status}`);
+    const text = await readResponseText(response);
+    const found = [...text.matchAll(/\[([^\]]+)\]\((https?:\/\/(?:www\.)?filmaffinity\.com\/[a-z]{2}\/film\d+\.html[^)]*)\)/gi)]
+        .map(match => ({ title: plainText(match[1]), url: validFilmPage(match[2]) }))
+        .filter(match => match.url);
+    const normalize = value => plainText(value).normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase().replace(/\b(?:19|20)\d{2}\b/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+    const wanted = normalize(query);
+    const chosen = found.find(result => normalize(result.title) === wanted)
+        || found.find(result => normalize(result.title).startsWith(wanted))
+        || (found.length === 1 ? found[0] : null);
+    return chosen ? chosen.url : null;
+}
+
 async function readResponseText(response) {
     const declaredLength = Number(response.headers.get('content-length'));
     if (Number.isFinite(declaredLength) && declaredLength > MAX_RESPONSE_BYTES) {
@@ -129,8 +150,22 @@ export function parseFilmAffinityReaderPage(text) {
         .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
         .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1'));
     const titleMatch = source.match(/^Title:\s*(.+)$/mi);
-    const year = ((plainText(titleMatch && titleMatch[1]).match(/\b(?:19|20)\d{2}\b/) || [])[0] || '');
-    return { source: 'FilmAffinity', description: synopsis, year, genres: parseFilmAffinityGenres(source), trailerKey: parseFilmAffinityTrailer(source) };
+    const title = plainText(titleMatch && titleMatch[1]);
+    const year = ((title.match(/\b(?:19|20)\d{2}\b/) || [])[0] || '');
+    const posterMatch = source.match(/!\[[^\]]*\]\((https?:\/\/[^)]+)\)/i);
+    const posterUrl = posterMatch && posterMatch[1];
+    let poster = '';
+    try {
+        const imageUrl = new URL(posterUrl);
+        if (imageUrl.protocol === 'https:' && /(^|\.)filmaffinity\.com$/i.test(imageUrl.hostname)) poster = imageUrl.href;
+    } catch { }
+    const metadata = { source: 'FilmAffinity', title, description: synopsis, year };
+    if (poster) metadata.poster = poster;
+    const genres = parseFilmAffinityGenres(source);
+    const trailerKey = parseFilmAffinityTrailer(source);
+    if (genres) metadata.genres = genres;
+    if (trailerKey) metadata.trailerKey = trailerKey;
+    return metadata;
 }
 
 function parseMicrolinkMetadata(data) {
@@ -163,13 +198,53 @@ async function readWithMarkdownNew(targetUrl) {
     return parseFilmAffinityReaderPage(text);
 }
 
+async function readWithFilmAffinityHtml(targetUrl) {
+    const response = await fetch(targetUrl.href, { headers: UPSTREAM_HEADERS });
+    if (!response.ok) throw new Error(`FilmAffinity HTTP ${response.status}`);
+    const html = await readResponseText(response);
+    const tags = html.match(/<meta\b[^>]*>/gi) || [];
+    const readAttribute = (tag, name) => {
+        const match = tag.match(new RegExp(`\\b${name}\\s*=\\s*(["'])(.*?)\\1`, 'i'));
+        return match ? match[2] : '';
+    };
+    const metaValue = (...keys) => {
+        for (const tag of tags) {
+            const key = (readAttribute(tag, 'property') || readAttribute(tag, 'name')).toLowerCase();
+            if (keys.includes(key)) return readAttribute(tag, 'content');
+        }
+        return '';
+    };
+    const description = plainText(metaValue('og:description', 'description', 'twitter:description'));
+    if (!description) throw new Error('La ficha no incluyó una sinopsis en sus metadatos');
+    const title = plainText(metaValue('og:title', 'twitter:title'));
+    let poster = '';
+    try {
+        const imageUrl = new URL(metaValue('og:image', 'twitter:image'));
+        if (imageUrl.protocol === 'https:' && /(^|\.)filmaffinity\.com$/i.test(imageUrl.hostname)) poster = imageUrl.href;
+    } catch { }
+    return {
+        source: 'FilmAffinity', description, title,
+        year: ((title.match(/\b(?:19|20)\d{2}\b/) || [])[0] || ''),
+        poster, genres: '', trailerKey: ''
+    };
+}
+
 export async function onRequest({ request }) {
     if (request.method !== 'GET') {
         return json({ error: 'Método no permitido' }, 405, 'no-store');
     }
-    const upstreamUrl = validFilmPage(new URL(request.url).searchParams.get('url'));
-    if (!upstreamUrl) {
+    const params = new URL(request.url).searchParams;
+    const rawUrl = params.get('url');
+    let upstreamUrl = validFilmPage(rawUrl);
+    if (rawUrl && !upstreamUrl) {
         return json({ error: 'Se requiere una URL válida de una ficha de FilmAffinity' }, 400, 'no-store');
+    }
+    if (!upstreamUrl && params.has('title')) {
+        try { upstreamUrl = await findFilmAffinityPage(params.get('title')); }
+        catch (error) { console.warn('[metadata] No se pudo buscar el título en FilmAffinity:', error.message); }
+    }
+    if (!upstreamUrl) {
+        return json({ error: 'No se encontró una ficha de FilmAffinity para este título' }, 404, 'no-store');
     }
 
     let response;
@@ -208,6 +283,13 @@ export async function onRequest({ request }) {
         return json(metadata, 200, 'public, max-age=86400, s-maxage=86400');
     } catch (error) {
         console.warn('[metadata] Tampoco se pudo leer FilmAffinity con Microlink:', error.message);
+    }
+
+    try {
+        const metadata = await readWithFilmAffinityHtml(upstreamUrl);
+        return json(metadata, 200, 'public, max-age=86400, s-maxage=86400');
+    } catch (error) {
+        console.warn('[metadata] No se pudo leer la ficha de FilmAffinity:', error.message);
         return json({ error: 'No se pudo obtener la sinopsis de FilmAffinity' }, 502, 'no-store');
     }
 }

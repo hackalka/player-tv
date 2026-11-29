@@ -71,6 +71,33 @@ test('proxies only validated FilmAffinity film pages through Jina Reader', async
     assert.equal(requests.length, 1);
 });
 
+test('finds a FilmAffinity synopsis by title when the catalog has no FilmAffinity URL', async () => {
+    const { onRequest } = await loadFunction();
+    const originalFetch = global.fetch;
+    const requests = [];
+    global.fetch = async url => {
+        requests.push(String(url));
+        if (requests.length === 1) {
+            return new Response('[¿Quién es quién?](https://www.filmaffinity.com/es/film123456.html)', {
+                headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+            });
+        }
+        return new Response('Title: ¿Quién es quién? (2024)\nSinopsis Una familia intercambia sus vidas. (FILMAFFINITY)', {
+            headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+        });
+    };
+    try {
+        const request = new Request('https://player-tv.pages.dev/api/metadata/filmaffinity?title=' + encodeURIComponent('¿Quién es quién?'));
+        const response = await onRequest({ request });
+        assert.equal(response.status, 200);
+        assert.equal((await response.json()).description, 'Una familia intercambia sus vidas.');
+        assert.equal(requests.length, 2);
+        assert.equal(requests[1], 'https://r.jina.ai/https://www.filmaffinity.com/es/film123456.html');
+    } finally {
+        global.fetch = originalFetch;
+    }
+});
+
 test('rejects reader responses without a synopsis instead of caching empty metadata', async () => {
     const { onRequest } = await loadFunction();
     const originalFetch = global.fetch;

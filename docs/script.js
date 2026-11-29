@@ -532,6 +532,22 @@ const Detail = {
         const detailLayout = el.modalDescription && el.modalDescription.closest('.modal-details');
         const heroContent = el.detailHero && el.detailHero.querySelector('.detail-hero-content');
         if (detailLayout && heroContent && heroContent.parentElement !== detailLayout) detailLayout.prepend(heroContent);
+        const metadataRow = detailLayout && detailLayout.querySelector('.modal-meta');
+        const actions = heroContent && heroContent.querySelector('.detail-actions');
+        if (metadataRow && actions && metadataRow.parentElement !== heroContent) heroContent.insertBefore(metadataRow, actions);
+        const detailBody = detailLayout && detailLayout.querySelector('.detail-body');
+        if (detailBody && el.sources && el.sources.parentElement === detailLayout) detailLayout.insertBefore(el.sources, detailBody);
+        let socialActions = detailLayout && detailLayout.querySelector('.detail-social-actions');
+        if (detailLayout && el.modalDescription) {
+            if (!socialActions) {
+                socialActions = document.createElement('div');
+                socialActions.className = 'detail-social-actions';
+                el.modalDescription.insertAdjacentElement('afterend', socialActions);
+            }
+            [el.favBtn, el.watchedBtn].filter(Boolean).forEach(button => {
+                if (button.parentElement !== socialActions) socialActions.appendChild(button);
+            });
+        }
         const eps = item.episodes || [];
         const hasLinks = !!(item.links && item.links.length);
         el.modalTitle.innerText = item.title || '';
@@ -629,7 +645,7 @@ const Detail = {
             const url = canonicalFilmAffinityUrl(candidate.url || candidate.externalUrl);
             return url ? { url, metadataSource: { kind: 'filmaffinity' } } : null;
         }).find(candidate => candidate && candidate.metadataSource.kind === 'filmaffinity');
-        if (!link || item._metadataRequest) return;
+        if (item._metadataRequest) return;
         el.modalDescription.innerText = 'Cargando sinopsis…';
 
         const extractSynopsis = text => {
@@ -708,22 +724,28 @@ const Detail = {
             };
         };
         const readFromServer = async () => {
-            const response = await fetch('/api/metadata/filmaffinity?url=' + encodeURIComponent(link.url), {
+            const params = new URLSearchParams({ title: item.title || '' });
+            if (link) params.set('url', link.url);
+            const response = await fetch('/api/metadata/filmaffinity?' + params.toString(), {
                 headers: { Accept: 'application/json' }
             });
             if (!response.ok) throw new Error('Servidor de FilmAffinity HTTP ' + response.status);
             return response.json();
         };
 
-        const request = readFromBrowser().catch(error => {
+        const request = (link ? readFromBrowser().catch(error => {
             console.warn('[metadata] Jina Reader fallo; probando Microlink:', error.message);
             return readFromMicrolink().catch(microlinkError => {
                 console.warn('[metadata] Microlink del navegador fallo; probando servidor:', microlinkError.message);
                 return readFromServer();
             });
-        }).then(metadata => {
+        }) : readFromServer()).then(metadata => {
             if (metadata.description) item.description = String(metadata.description);
             if (metadata.year) item.year = String(metadata.year);
+            if (metadata.poster && !item.cover) {
+                item.cover = String(metadata.poster);
+                if (!item.thumbUrl) item.thumbUrl = item.cover;
+            }
             if (metadata.genres) {
                 item.meta = Object.assign({}, item.meta, {
                     genres: metadata.genres
