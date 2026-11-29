@@ -34,22 +34,73 @@ function validFilmPage(rawUrl) {
 }
 
 async function findFilmAffinityPage(title) {
-    const query = String(title || '').trim().slice(0, 160);
+    const query = String(title || '').trim().replace(/\[[^\]]*(?:\d{3,4}p|4k|bluray|webrip|latino|castellano)[^\]]*\]/ig, ' ')
+        .replace(/\b(?:2160p|1080p|720p|480p|4k|uhd|bluray|brrip|webrip|dvdrip|hdtv|x26[45]|h26[45]|hevc|latino|castellano|spanish|english|subs?)\b/ig, ' ')
+        .replace(/\s{2,}/g, ' ').trim().slice(0, 160);
     if (!query) return null;
     const searchUrl = new URL('https://www.filmaffinity.com/es/search.php');
     searchUrl.searchParams.set('stext', query);
-    searchUrl.searchParams.set('stype', 'all');
-    const response = await fetch(`https://r.jina.ai/${searchUrl.href}`, { headers: UPSTREAM_HEADERS });
-    if (!response.ok) throw new Error(`FilmAffinity search HTTP ${response.status}`);
-    const text = await readResponseText(response);
-    const found = [...text.matchAll(/\[([^\]]+)\]\((https?:\/\/(?:www\.)?filmaffinity\.com\/[a-z]{2}\/film\d+\.html[^)]*)\)/gi)]
-        .map(match => ({ title: plainText(match[1]), url: validFilmPage(match[2]) }))
-        .filter(match => match.url);
+    searchUrl.searchParams.set('stype', 'title');
+    const texts = [];
+    for (const read of [
+        async () => {
+            const response = await fetch(`https://r.jina.ai/${searchUrl.href}`, { headers: UPSTREAM_HEADERS });
+            if (!response.ok) throw new Error(`Jina search HTTP ${response.status}`);
+            return readResponseText(response);
+        },
+        async () => {
+            const response = await fetch(searchUrl.href, { headers: UPSTREAM_HEADERS });
+            if (!response.ok) throw new Error(`FilmAffinity search HTTP ${response.status}`);
+            return readResponseText(response);
+        }
+    ]) {
+        try {
+            const text = await read();
+            texts.push(text);
+            if (/filmaffinity\.com\/[a-z]{2}\/film\d+\.html/i.test(text)) break;
+        } catch (error) {
+            console.warn('[metadata] Falló una búsqueda de FilmAffinity:', error.message);
+        }
+    }
+    const found = [];
+    const addCandidate = (titleText, rawUrl) => {
+        let url;
+        try { url = validFilmPage(new URL(decodeHtml(rawUrl), searchUrl.href).href); } catch { }
+        if (url && !found.some(result => result.url.href === url.href)) {
+            found.push({ title: plainText(titleText), url });
+        }
+    };
+    for (const text of texts) {
+        for (const match of text.matchAll(/\[([^\]]+)\]\((https?:\/\/(?:www\.|m\.)?filmaffinity\.com\/[a-z]{2}\/film\d+\.html[^)]*)\)/gi)) {
+            addCandidate(match[1], match[2]);
+        }
+        for (const match of text.matchAll(/\[([^\]]+)\]\((\/[a-z]{2}\/film\d+\.html[^)]*)\)/gi)) {
+            addCandidate(match[1], match[2]);
+        }
+        for (const match of text.matchAll(/<a\b[^>]*href\s*=\s*(["'])(https?:\/\/(?:www\.|m\.)?filmaffinity\.com\/[a-z]{2}\/film\d+\.html[^"']*)\1[^>]*>([\s\S]*?)<\/a>/gi)) {
+            addCandidate(match[3], match[2]);
+        }
+        for (const match of text.matchAll(/<a\b[^>]*href\s*=\s*(["'])(\/[a-z]{2}\/film\d+\.html[^"']*)\1[^>]*>([\s\S]*?)<\/a>/gi)) {
+            addCandidate(match[3], match[2]);
+        }
+        for (const match of text.matchAll(/https?:\/\/(?:www\.|m\.)?filmaffinity\.com\/[a-z]{2}\/film\d+\.html[^\s)\]"']*/gi)) {
+            addCandidate('', match[0]);
+        }
+    }
     const normalize = value => plainText(value).normalize('NFD').replace(/[\u0300-\u036f]/g, '')
         .toLowerCase().replace(/\b(?:19|20)\d{2}\b/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
     const wanted = normalize(query);
-    const chosen = found.find(result => normalize(result.title) === wanted)
-        || found.find(result => normalize(result.title).startsWith(wanted))
+    const matchesTitle = value => {
+        const candidate = normalize(value);
+        if (!candidate) return false;
+        if (candidate === wanted || candidate.startsWith(wanted) || wanted.startsWith(candidate)) return true;
+        const wantedWords = new Set(wanted.split(' ').filter(word => word.length > 2));
+        const candidateWords = new Set(candidate.split(' ').filter(word => word.length > 2));
+        const overlap = [...candidateWords].filter(word => wantedWords.has(word)).length;
+        return Math.min(wantedWords.size, candidateWords.size) >= 2 && overlap >= Math.min(wantedWords.size, candidateWords.size) - 1;
+    };
+    const chosen = found.find(result => result.title && normalize(result.title) === wanted)
+        || found.find(result => result.title && matchesTitle(result.title))
         || (found.length === 1 ? found[0] : null);
     return chosen ? chosen.url : null;
 }
@@ -146,9 +197,24 @@ function parseFilmAffinityTrailer(source) {
 export function parseFilmAffinityReaderPage(text) {
     const source = String(text || '');
     const synopsisMatch = source.match(/\bSinopsis\s*:?\s*([\s\S]*?)(?=\s*\(FILMAFFINITY\)|\n\s*(?:G[eÃ©]nero|Grupos|Direcci[oÃ³]n|Guion|Reparto|Duraci[oÃ³]n|Pa[iÃ­]s|Cr[eÃ©]ditos|Tr[aÃ¡]iler|Premios)\b|$)/i);
-    const synopsis = cleanSynopsis((synopsisMatch && synopsisMatch[1] || '')
+    let synopsis = cleanSynopsis((synopsisMatch && synopsisMatch[1] || '')
         .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
         .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1'));
+    if (!synopsis) {
+        const explicitDescription = source.match(/^(?:Meta\s+)?Description\s*:\s*(.+)$/mi);
+        if (explicitDescription) synopsis = cleanSynopsis(explicitDescription[1]);
+    }
+    if (!synopsis) {
+        const body = source.split(/^Markdown Content:\s*$/mi).pop() || source;
+        const paragraphs = body.split(/\n\s*\n/).map(value => value
+            .replace(/!\[[^\]]*\]\([^)]+\)/g, ' ')
+            .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+            .replace(/^\s*#+\s*/gm, '')
+            .replace(/\s+/g, ' ').trim())
+            .filter(value => value && !/^(?:Title|URL Source|G[eé]neros?|A[nñ]o|Duración|Dirección|Reparto|Pa[ií]s|Rating|Puntuación)\s*:/i.test(value));
+        const candidate = paragraphs.find(value => value.length >= 50);
+        if (candidate) synopsis = cleanSynopsis(candidate);
+    }
     const titleMatch = source.match(/^Title:\s*(.+)$/mi);
     const title = plainText(titleMatch && titleMatch[1]);
     const year = ((title.match(/\b(?:19|20)\d{2}\b/) || [])[0] || '');

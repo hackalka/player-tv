@@ -78,7 +78,7 @@ test('finds a FilmAffinity synopsis by title when the catalog has no FilmAffinit
     global.fetch = async url => {
         requests.push(String(url));
         if (requests.length === 1) {
-            return new Response('[¿Quién es quién?](https://www.filmaffinity.com/es/film123456.html)', {
+            return new Response('[Mosquito Bowl](https://m.filmaffinity.com/es/film123456.html)', {
                 headers: { 'Content-Type': 'text/plain; charset=utf-8' }
             });
         }
@@ -87,12 +87,49 @@ test('finds a FilmAffinity synopsis by title when the catalog has no FilmAffinit
         });
     };
     try {
-        const request = new Request('https://player-tv.pages.dev/api/metadata/filmaffinity?title=' + encodeURIComponent('¿Quién es quién?'));
+        const request = new Request('https://player-tv.pages.dev/api/metadata/filmaffinity?title=' + encodeURIComponent('Mosquito Bowl: Un partido en plena guerra [1080p]'));
         const response = await onRequest({ request });
         assert.equal(response.status, 200);
         assert.equal((await response.json()).description, 'Una familia intercambia sus vidas.');
         assert.equal(requests.length, 2);
         assert.equal(requests[1], 'https://r.jina.ai/https://www.filmaffinity.com/es/film123456.html');
+    } finally {
+        global.fetch = originalFetch;
+    }
+});
+
+test('uses an unlabeled reader paragraph when FilmAffinity omits the Sinopsis heading', async () => {
+    const { parseFilmAffinityReaderPage } = await loadFunction();
+    const metadata = parseFilmAffinityReaderPage(`Title: A Film (2024)\nURL Source: https://www.filmaffinity.com/es/film123456.html\n\n# A Film\n\nA sufficiently long plot description without a section label should still be shown to the viewer.`);
+    assert.equal(metadata.description, 'A sufficiently long plot description without a section label should still be shown to the viewer.');
+});
+
+test('falls back to FilmAffinity page metadata when all reader services fail', async () => {
+    const { onRequest } = await loadFunction();
+    const originalFetch = global.fetch;
+    const requests = [];
+    global.fetch = async url => {
+        const requestedUrl = String(url);
+        requests.push(requestedUrl);
+        if (requestedUrl.startsWith('https://www.filmaffinity.com/es/film')) {
+            return new Response('<meta property="og:title" content="A Film (2024)"><meta property="og:description" content="A film synopsis from FilmAffinity page metadata."><meta property="og:image" content="https://pics.filmaffinity.com/a_film.jpg">', {
+                headers: { 'Content-Type': 'text/html; charset=utf-8' }
+            });
+        }
+        if (requestedUrl.startsWith('https://api.microlink.io/')) {
+            return Response.json({ status: 'success', data: {} });
+        }
+        return new Response('reader unavailable', { status: 503 });
+    };
+    try {
+        const target = 'https://www.filmaffinity.com/es/film123456.html';
+        const request = new Request('https://player-tv.pages.dev/api/metadata/filmaffinity?url=' + encodeURIComponent(target));
+        const response = await onRequest({ request });
+        const metadata = await response.json();
+        assert.equal(response.status, 200);
+        assert.equal(metadata.description, 'A film synopsis from FilmAffinity page metadata.');
+        assert.equal(metadata.poster, 'https://pics.filmaffinity.com/a_film.jpg');
+        assert.equal(requests.length, 4);
     } finally {
         global.fetch = originalFetch;
     }

@@ -733,13 +733,15 @@ const Detail = {
             return response.json();
         };
 
-        const request = (link ? readFromBrowser().catch(error => {
-            console.warn('[metadata] Jina Reader fallo; probando Microlink:', error.message);
-            return readFromMicrolink().catch(microlinkError => {
-                console.warn('[metadata] Microlink del navegador fallo; probando servidor:', microlinkError.message);
-                return readFromServer();
-            });
-        }) : readFromServer()).then(metadata => {
+        const readFromBrowserFallback = () => readFromBrowser().catch(error => {
+            console.warn('[metadata] Jina Reader del navegador fallo; probando Microlink:', error.message);
+            return readFromMicrolink();
+        });
+        const request = readFromServer().catch(error => {
+            console.warn('[metadata] El endpoint de metadatos fallo:', error.message);
+            if (!link) throw error;
+            return readFromBrowserFallback();
+        }).then(metadata => {
             if (metadata.description) item.description = String(metadata.description);
             if (metadata.year) item.year = String(metadata.year);
             if (metadata.poster && !item.cover) {
