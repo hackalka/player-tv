@@ -220,6 +220,8 @@ const el = {
     playerOptions: $('#player-options'),
     episodeList: $('#episode-list'),
     episodesTrack: $('#episodes-track'),
+    similarSection: $('#similar-section'),
+    similarTrack: $('#similar-track'),
     sources: $('#sources'),
     sourcesTrack: $('#sources-track'),
     modalTitle: $('#modal-title'),
@@ -527,9 +529,9 @@ const Detail = {
     open(item, opts = {}) {
         this.current = item;
         // La ficha (título, acciones y sinopsis) va junto al póster pequeño.
-        const detailInfo = el.modalDescription && el.modalDescription.parentElement;
+        const detailLayout = el.modalDescription && el.modalDescription.closest('.modal-details');
         const heroContent = el.detailHero && el.detailHero.querySelector('.detail-hero-content');
-        if (detailInfo && heroContent && heroContent.parentElement !== detailInfo) detailInfo.prepend(heroContent);
+        if (detailLayout && heroContent && heroContent.parentElement !== detailLayout) detailLayout.prepend(heroContent);
         const eps = item.episodes || [];
         const hasLinks = !!(item.links && item.links.length);
         el.modalTitle.innerText = item.title || '';
@@ -588,6 +590,7 @@ const Detail = {
         }
         this.primary = primary;
         ExternalPlayers.render(primary);
+        this.renderSimilar(item);
         this._loadFilmAffinityMetadata(item);
         el.detailPlay.hidden = hasLinks || !(primary && (primary.isVideo || primary.streamUrl || primary.playableInBrowser));
         el.detailPlay.onclick = () => Player.play(Detail.primary, item);
@@ -601,6 +604,24 @@ const Detail = {
         if (!el.detailPlay.hidden) setTimeout(() => el.detailPlay.focus(), 50);
     },
 
+    renderSimilar(item) {
+        const section = el.similarSection;
+        const track = el.similarTrack;
+        if (!section || !track) return;
+        const genres = String(item.meta && item.meta.genres || '').toLowerCase().split(/[,/]/).map(value => value.trim()).filter(Boolean);
+        const candidates = state.allItems.filter(candidate => candidate.id !== item.id && candidate.category === item.category
+            && (genres.length ? String(candidate.meta && candidate.meta.genres || '').toLowerCase().split(/[,/]/).some(value => genres.includes(value.trim())) : false))
+            .slice(0, 14);
+        section.hidden = !candidates.length;
+        track.innerHTML = candidates.map(candidate => `<button type="button" class="similar-card focusable" data-similar-id="${escapeHtml(candidate.id)}">
+            <img src="${escapeHtml(candidate.cover || candidate.thumbUrl || placeholderImage(candidate.id, candidate.title))}" alt="">
+            <span>${escapeHtml(candidate.title || 'Vídeo')}</span></button>`).join('');
+        $$('.similar-card', track).forEach(card => card.onclick = () => {
+            const next = state.itemsById[card.dataset.similarId];
+            if (next) this.open(next);
+        });
+    },
+
     _loadFilmAffinityMetadata(item) {
         const candidates = (Array.isArray(item.metadataLinks) ? item.metadataLinks : []).concat(Array.isArray(item.links) ? item.links : []);
         if (item.externalUrl) candidates.push({ url: item.externalUrl });
@@ -608,24 +629,27 @@ const Detail = {
             const url = canonicalFilmAffinityUrl(candidate.url || candidate.externalUrl);
             return url ? { url, metadataSource: { kind: 'filmaffinity' } } : null;
         }).find(candidate => candidate && candidate.metadataSource.kind === 'filmaffinity');
-        if (!link || (item.description && item.cover) || item._metadataRequest) return;
-        if (!item.description) el.modalDescription.innerText = 'Cargando sinopsis…';
+        if (!link || item._metadataRequest) return;
+        el.modalDescription.innerText = 'Cargando sinopsis…';
 
         const extractSynopsis = text => {
             const match = String(text || '').match(/\b(?:Sinopsis|Synopsis)\s*:?\s*([\s\S]*?)(?=\s*\(FILMAFFINITY\)|\n\s*(?:G[eÃ©]nero|Grupos|Direcci[oÃ³]n|Guion|Reparto|Duraci[oÃ³]n|Pa[iÃ­]s|Cr[eÃ©]ditos|Tr[aÃ¡]iler|Premios)\b|$)/i);
             return match && match[1]
-                ? match[1].replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/\s+/g, ' ').trim()
+                ? match[1].replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').split(/\s+(?:Sobre las pel[ií]culas|Fichas con pocos votos|Te pueden interesar|Similitud|Image\s+\d+|Disponible en:)\b/i)[0].replace(/\s+/g, ' ').trim()
                 : '';
         };
-
-        const posterForDisplay = raw => {
-            try {
-                const poster = new URL(raw);
-                if (poster.protocol !== 'https:' || poster.hostname !== 'pics.filmaffinity.com') return '';
-                const proxy = new URL('https://images.weserv.nl/');
-                proxy.searchParams.set('url', poster.host + poster.pathname);
-                return proxy.href;
-            } catch { return ''; }
+        const extractGenres = text => {
+            const match = String(text || '').match(/\bG[eé]nero\s*:?\s*([\s\S]*?)(?=\s*(?:\||\n\s*(?:Sinopsis|Direcci[oó]n|Guion|Reparto|Duraci[oó]n|Pa[ií]s|A[nñ]o|Cr[eé]ditos)\b|$))/i);
+            if (!match) return '';
+            const section = match[1].split('|')[0];
+            const linked = [...section.matchAll(/\[([^\]]+)\]\([^)]+\)/g)].map(value => value[1].trim());
+            const values = linked.length ? linked : section.replace(/\s+/g, ' ').split(/[.,;]/).map(value => value.trim());
+            return [...new Set(values.filter(Boolean))].join(', ');
+        };
+        const extractTrailer = text => {
+            const section = String(text || '').match(/\bTr[aá]iler\b[\s\S]{0,500}/i);
+            const match = section && section[0].match(/https?:\/\/(?:www\.)?(?:youtube\.com\/(?:watch\?v=|embed\/)|youtu\.be\/)([\w-]{11})/i);
+            return match ? match[1] : '';
         };
 
         const readFromBrowser = async () => {
@@ -642,12 +666,11 @@ const Detail = {
             const description = extractSynopsis(text);
             if (!description) throw new Error('Jina Reader no devolvio una sinopsis');
             const titleMatch = text.match(/^Title:\s*(.+)$/mi);
-            const posterMatch = text.match(/https:\/\/pics\.filmaffinity\.com\/[^)\s"<>]+/i);
             return {
-                title: titleMatch ? titleMatch[1].trim() : '',
                 description,
                 year: ((titleMatch && titleMatch[1].match(/\b(?:19|20)\d{2}\b/)) || [])[0] || '',
-                poster: posterMatch ? posterForDisplay(posterMatch[0]) : ''
+                genres: extractGenres(text),
+                trailerKey: extractTrailer(text)
             };
         };
         const readFromMicrolink = async () => {
@@ -655,23 +678,18 @@ const Detail = {
             endpoint.searchParams.set('url', link.url);
             endpoint.searchParams.set('data.page.selector', 'body');
             endpoint.searchParams.set('data.page.attr', 'text');
-            endpoint.searchParams.set('data.poster.selectorAll', 'a[href*="pics.filmaffinity.com"]');
-            endpoint.searchParams.set('data.poster.attr', 'href');
-            endpoint.searchParams.set('data.poster.type', 'url');
             const response = await fetch(endpoint.href, { headers: { Accept: 'application/json' } });
             if (!response.ok) throw new Error('Microlink HTTP ' + response.status);
             const payload = await response.json();
             if (payload.status !== 'success') throw new Error(payload.message || 'Microlink no pudo leer la ficha');
             const data = payload.data || {};
-            const posterList = [].concat(data.poster || [], data.image || []);
-            const posterUrl = posterList.map(value => typeof value === 'string' ? value : value && value.url).find(Boolean) || '';
-            const description = extractSynopsis(data.page || data.text || '')
-                || String(data.description || '').replace(/^\s*(?:Sinopsis|Synopsis)\s*:?\s*/i, '').trim();
+            const description = extractSynopsis(data.page || data.text || '');
             if (!description) throw new Error('Microlink no devolvio una sinopsis');
             return {
-                title: String(data.title || ''), description,
+                description,
                 year: ((String(data.title || '').match(/\b(?:19|20)\d{2}\b/)) || [])[0] || '',
-                poster: posterForDisplay(posterUrl)
+                genres: extractGenres(data.page || data.text || ''),
+                trailerKey: extractTrailer(data.page || data.text || '')
             };
         };
         const readFromServer = async () => {
@@ -689,14 +707,29 @@ const Detail = {
                 return readFromServer();
             });
         }).then(metadata => {
-            if (!item.description && metadata.description) item.description = String(metadata.description);
-            if (!item.cover && metadata.poster) item.cover = posterForDisplay(metadata.poster) || String(metadata.poster);
-            if (!item.backdrop && item.cover) item.backdrop = item.cover;
-            if (!item.year && metadata.year) item.year = String(metadata.year);
+            if (metadata.description) item.description = String(metadata.description);
+            if (metadata.year) item.year = String(metadata.year);
+            if (metadata.genres) {
+                item.meta = Object.assign({}, item.meta, {
+                    genres: metadata.genres
+                });
+                Netflix.populateFilters();
+            }
+            if (!item.trailer && !item.trailerKey && metadata.trailerKey) {
+                item.trailerKey = metadata.trailerKey;
+                if (this.current === item) {
+                    this._currentTrailer = metadata.trailerKey;
+                    if (el.trailerBtn) el.trailerBtn.hidden = false;
+                    if (el.trailerIframe) this._trailerTimer = setTimeout(() => {
+                        if (!el.playerModal.hidden) this._loadTrailer(metadata.trailerKey);
+                    }, 1500);
+                }
+            }
             if (this.current === item && !el.playerModal.hidden) this._updateFilmAffinityView(item);
+            if (this.current === item) this.renderSimilar(item);
         }).catch(error => {
             console.warn('[metadata] FilmAffinity no se pudo cargar:', error.message);
-            if (this.current === item && !el.playerModal.hidden && !item.description) {
+            if (this.current === item && !el.playerModal.hidden) {
                 el.modalDescription.innerText = 'Sin descripción disponible.';
             }
         }).finally(() => {
@@ -709,6 +742,11 @@ const Detail = {
         el.modalYear.innerText = item.year || '';
         if (!el.modalDescription.hidden) {
             el.modalDescription.innerText = item.description || 'Sin descripción disponible.';
+        }
+        const genres = item.meta && item.meta.genres;
+        if (el.detailGenres) {
+            const values = genres ? String(genres).split(/[,/]/).map(value => value.trim()).filter(Boolean) : [];
+            el.detailGenres.innerHTML = values.map(value => `<span class="chip">${escapeHtml(value)}</span>`).join('');
         }
         if (item.cover) {
             if (el.detailPoster) el.detailPoster.src = item.cover;

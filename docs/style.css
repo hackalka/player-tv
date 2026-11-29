@@ -826,6 +826,22 @@ body { font-family: 'Roboto', 'Helvetica Neue', Helvetica, Arial, sans-serif; }
 @media (max-width: 600px) { .player-exit { top: 8px; left: 8px; padding: 8px 14px; font-size: 0.9rem; } }
 
 .detail-modal .modal-details { padding: 22px 40px 40px; }
+.detail-modal .detail-hero-content { position: static; padding: 0; margin-bottom: 10px; }
+.detail-modal .detail-title { text-shadow: none; margin: 0 0 12px; }
+.detail-modal .detail-body { display: block; margin: 0; }
+.detail-modal .detail-poster { display: none; }
+.detail-modal .modal-meta .rating,
+.detail-modal .modal-meta .duration,
+.detail-modal .modal-meta .quality { display: none; }
+.detail-modal .modal-meta { margin: 2px 0 8px; }
+.detail-modal .modal-description { max-width: 900px; line-height: 1.55; }
+.similar-section { padding: 0 40px 34px; }
+.similar-section h3 { color: #fff; font-size: 1.2rem; margin: 0 0 12px; }
+.similar-track { display: flex; gap: 12px; overflow-x: auto; padding: 4px 2px 14px; scroll-snap-type: x mandatory; }
+.similar-card { flex: 0 0 150px; border: 0; padding: 0; background: transparent; color: #fff; text-align: left; cursor: pointer; scroll-snap-align: start; }
+.similar-card img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 6px; background: #222; }
+.similar-card span { display: block; margin-top: 7px; font-size: .85rem; line-height: 1.25; }
+.similar-card:hover img, .similar-card:focus img { outline: 2px solid #fff; outline-offset: 2px; }
 .detail-modal .modal-title { display: none; } /* el título va en el hero */
 
 /* Lista de episodios */
@@ -857,6 +873,8 @@ body { font-family: 'Roboto', 'Helvetica Neue', Helvetica, Arial, sans-serif; }
 @media (max-width: 640px) {
     .detail-title { font-size: 1.3rem; }
     .detail-modal .modal-details { padding: 18px; }
+    .similar-section { padding: 0 18px 24px; }
+    .similar-card { flex-basis: 128px; }
     .episode-thumb { width: 92px; height: 52px; }
 }
 
